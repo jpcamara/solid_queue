@@ -122,7 +122,7 @@ module SolidQueue
           def insertable_ready?(job, connection)
             !connection.preventing_writes? && connection.use_insert_returning? && connection.respond_to?(:internal_exec_query) &&
               job.due? &&
-              (!job.concurrency_limited? || (job.job_class.present? && !job.concurrency_on_conflict.discard? && slot_recordable_in_arguments?(job)))
+              (!job.concurrency_limited? || (job.job_class.present? && !job.concurrency_on_conflict.discard? && !job.concurrency_max_blocked && slot_recordable_in_arguments?(job)))
           end
 
           # The slot's entry goes before the arguments' first key

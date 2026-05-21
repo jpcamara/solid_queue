@@ -66,7 +66,7 @@ module SolidQueue
 
           def slots_takeable_for_all?(active_jobs, limited)
             active_jobs.map(&:job_id).uniq.size == active_jobs.size &&
-              limited.all? { |job, _| job.class.concurrency_on_conflict == :block && job.class.concurrency_limit.to_i >= 1 } &&
+              limited.all? { |job, _| job.class.concurrency_on_conflict == :block && job.class.concurrency_max_blocked.nil? && job.class.concurrency_limit.to_i >= 1 } &&
               limited.group_by { |_, attributes| attributes[:concurrency_key] }.values.all? { |pairs| pairs.map { |job, _| [ job.class.concurrency_limit, job.class.concurrency_duration ] }.uniq.one? }
           end
 
