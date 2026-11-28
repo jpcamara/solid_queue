@@ -235,20 +235,24 @@ module SolidQueue
           # The window is read, not claimed: the floor follows what's claimed
           # only, or it would rise over rows that were merely outside the pick,
           # leaving them for the full pass. One transaction for both claims, so
-          # a failure in the seek doesn't leave the picks claimed by no one. The
-          # next floored pass is due again only once the region below the
-          # position is drained, or rows there would wait behind lower-priority
-          # work above it.
+          # a failure in the seek doesn't leave the picks claimed by no one.
+          #
+          # When the window had more of the region below the position than the
+          # limit, the next floored pass is due at once, or those rows would
+          # wait behind lower-priority work above it. Otherwise it's due an
+          # interval later, even if the window was full: the window slides only
+          # as the rows in it are claimed, so passing again right away wouldn't
+          # reach rows beyond it any sooner.
           def claim_discovering_above(connection, key, floor, position, queue_relation, process_id, limit)
             drained = seed = nil
 
             claimed = ReadyExecution.transaction(requires_new: true) do
-              window = queue_relation.where("id > ?", floor).order(:id).limit(FLOORED_WINDOW).select(:id, :priority).to_a
-              region = position ? window.select { |row| ([ row.priority, row.id ] <=> position) <= 0 } : window
-              picked = region.map { |row| [ row.priority, row.id ] }.sort.first(limit)
+              window = queue_relation.where("id > ?", floor).order(:id).limit(FLOORED_WINDOW).pluck(:priority, :id)
+              region = position ? window.select { |row| (row <=> position) <= 0 } : window
+              picked = region.sort.first(limit)
 
               below = picked.any? ? claim_positioned(connection, queue_relation.where("id = ANY(CAST($2 AS bigint[]))"), process_id, [ "{#{picked.map(&:last).join(",")}}" ]).first : []
-              drained = window.size < FLOORED_WINDOW && picked.size < limit
+              drained = region.size <= limit
               seed = picked.last unless position
 
               if position && below.size < limit

@@ -292,7 +292,7 @@ class SolidQueue::ClaimCursorsTest < ActiveSupport::TestCase
     assert_equal 10, SolidQueue::Job.find(third.sole.job_id).priority
   end
 
-  test "a region larger than the window keeps priority order only within it until it slides" do
+  test "a region larger than the window keeps priority order only within it until it slides, at the next floored pass" do
     seed_cursor_and_floor(priority: 9)
 
     now = Time.current
@@ -316,7 +316,13 @@ class SolidQueue::ClaimCursorsTest < ActiveSupport::TestCase
     slack = claim(1)
     assert_equal 10, SolidQueue::Job.find(slack.sole.job_id).priority
 
-    # Consuming a row slides the window over it, and priority order resumes
+    # The full window doesn't make the next floored pass due at once: passing
+    # again wouldn't reach beyond it any sooner
+    assert_not cursors.discovery_due?(:all)
+
+    # Consuming a row slid the window over it, and the next floored pass
+    # resumes priority order
+    cursors.expire_discovery!(:all)
     healed = claim(1)
     assert_equal 1, SolidQueue::Job.find(healed.sole.job_id).priority
   end
