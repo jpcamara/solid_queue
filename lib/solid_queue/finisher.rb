@@ -64,7 +64,7 @@ module SolidQueue
       def finish_together(executions)
         # One execution is finished as it would be alone, which may not need a transaction
         if executions.one? then adapter.finish(executions.first)
-        else ClaimedExecution.transaction { executions.each { |execution| adapter.finish(execution) } }
+        else adapter.finish_all(executions)
         end
         true
       rescue

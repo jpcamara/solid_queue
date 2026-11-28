@@ -96,7 +96,8 @@ class FinisherTest < ActiveSupport::TestCase
     3.times { |i| AddToBufferJob.perform_later(i) }
     claimed = claim_all
     failing = claimed.second
-    failing.job.stubs(:finished!).raises(ActiveRecord::Deadlocked)
+    SolidQueue::Record.database_adapter.stubs(:finish_all).raises(ActiveRecord::Deadlocked)
+    failing.stubs(:finished).raises(ActiveRecord::Deadlocked)
     unrecoverable = 0
     finisher = SolidQueue::Finisher.new(5, on_unrecoverable_error: -> { unrecoverable += 1 })
 
