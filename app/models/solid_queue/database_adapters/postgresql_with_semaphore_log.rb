@@ -2,9 +2,8 @@
 
 module SolidQueue
   module DatabaseAdapters
-    # The PostgreSQL adapter, with semaphores kept in an insert-only log (see
-    # Postgresql::SemaphoreLog). Opt in by running the solid_queue:semaphore_log
-    # generator's migration and setting
+    # Semaphores in an insert-only log. Opt in with the solid_queue:semaphore_log
+    # generator's migration, then
     #
     #   SolidQueue.database_adapter = SolidQueue::DatabaseAdapters::PostgresqlWithSemaphoreLog.new
     class PostgresqlWithSemaphoreLog < Postgresql

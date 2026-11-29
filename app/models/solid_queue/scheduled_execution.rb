@@ -15,10 +15,7 @@ module SolidQueue
         database_adapter.dispatch_scheduled(batch_size) { dispatch_due(batch_size) }
       end
 
-      # Dispatches up to batch_size due jobs, in order, only those after the
-      # position (scheduled_at, priority, job_id) when given, and returns how
-      # many it dispatched. Yields how many it selected, and the position of
-      # the last one, if any.
+      # Yields how many it selected and the last one's position
       def dispatch_due(batch_size, after: nil)
         transaction do
           batch = next_batch(batch_size)

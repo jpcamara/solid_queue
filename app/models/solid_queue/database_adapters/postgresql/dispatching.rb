@@ -4,22 +4,11 @@ module SolidQueue
   module DatabaseAdapters
     class Postgresql
       module Dispatching
-        # Jobs with concurrency limits dispatched after their insert, like
-        # scheduled jobs coming due and failed jobs retried, take their slots
-        # for the whole set as a perform_all_later's do, in the order
-        # dispatching them one at a time would, by key and then id. That's
-        # instead of checking, taking and recording each job's slot, and
-        # making it ready, blocking it or discarding it, in statements of its
-        # own, while the keys of the jobs before it stay locked.
-        #
-        # Then one statement records the slots in the arguments of the jobs
-        # that got one, as record_concurrency_lock does, one makes those jobs
-        # ready, one blocks the jobs to be blocked, and one deletes those
-        # discarded. A job discarded from a batch is destroyed instead, so
-        # its batch checks whether it has finished.
-        #
-        # A set take_all_slots can't take slots for is dispatched one at a
-        # time, as in Base.
+        # Limited jobs dispatched after their insert, like scheduled jobs coming
+        # due or retries, take their slots for the whole set, by key then id.
+        # Then a statement each records the slots, makes ready, blocks and
+        # deletes the discarded. A discarded job in a batch is destroyed
+        # instead, so its batch checks whether it has finished.
         def dispatch_limited(jobs)
           return super unless slots_takeable_for_all?(jobs)
 

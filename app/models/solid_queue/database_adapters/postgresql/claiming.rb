@@ -4,13 +4,8 @@ module SolidQueue
   module DatabaseAdapters
     class Postgresql
       module Claiming
-        # Claims in one statement: it locks the next ready executions, as Base
-        # does, inserts their claims, deletes the ready executions and returns
-        # the claims with their jobs, which are loaded with them. That's instead
-        # of selecting, inserting, loading the claims back and deleting, in a
-        # transaction, then loading each job on its own before performing it.
-        # It's a statement per queue, as Base has a transaction per queue.
-        # Connections that prevent writes claim as in Base.
+        # Locks, claims and deletes the candidates in one statement per queue,
+        # returning the claims with their jobs loaded.
         def claim(queue_list, process_id, limit)
           ReadyExecution.with_connection do |connection|
             return super if connection.preventing_writes?
@@ -25,23 +20,19 @@ module SolidQueue
 
         private
           def claim_in_one_statement(connection, queue_relation, process_id, limit)
-            # With its values in the text, which may quote queue names, so
-            # there's a prepared statement per queue and limit
+            # Values inlined, so there's a prepared statement per queue and limit
             candidates = queue_relation.ordered.limit(limit).non_blocking_lock.select(:id, :job_id).to_sql
 
             run_claim(connection, "WITH candidates AS (#{candidates}), #{claim_sql}", [ process_id ]).map { |row| claim_from(row) }
           end
 
-          # Runs a claim statement and returns its rows
           def run_claim(connection, sql, binds)
-            # As the statements it replaces would
+            # select_all doesn't clear the query cache, as a write would
             ActiveRecord::Base.clear_query_caches_for_current_thread if connection.pool.dirties_query_cache
 
-            # Prepared, which Active Record only does for a string when told it can
             connection.select_all(sql, "SolidQueue::ReadyExecution Claim", binds, preparable: true).to_a
           end
 
-          # The claim in a row of the statement, with its job loaded
           def claim_from(row)
             claim = ClaimedExecution.instantiate("id" => row.delete("claimed_id"), "job_id" => row["id"],
               "process_id" => row.delete("claimed_process_id"), "created_at" => row.delete("claimed_created_at"))
@@ -49,7 +40,6 @@ module SolidQueue
             claim
           end
 
-          # As Base, only when there was something to claim
           def instrument_claim(process_id, claimed)
             if claimed.any?
               job_ids = claimed.map(&:job_id)
@@ -57,7 +47,7 @@ module SolidQueue
             end
           end
 
-          # Follows the candidates' query. $1 is the process's id.
+          # $1 is the process id
           def claim_sql
             @claim_sql ||= begin
               ready, claims, jobs = ReadyExecution.quoted_table_name, ClaimedExecution.quoted_table_name, Job.quoted_table_name

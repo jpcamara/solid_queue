@@ -2,20 +2,16 @@
 
 module SolidQueue
   class Job
-    # The INSERT of a job being created goes through the database adapter,
-    # which may dispatch the job, and track it in its batch, in the same
-    # statement. It's still Job.create!: only its INSERT is the adapter's, so
-    # validations and callbacks run as before, and a job the adapter
-    # dispatched isn't dispatched or tracked again after it.
+    # Runs a new job's INSERT through the database adapter, which may make
+    # it ready in the same statement. Validations and callbacks run as
+    # before.
     module ReadyOnInsert
       extend ActiveSupport::Concern
 
-      # Raised by an adapter that discarded the job instead of inserting it
       class Discarded < StandardError; end
 
       class_methods do
-        # The INSERT of a record being created. Active Record 7.2 and later
-        # pass it the connection.
+        # Active Record 7.2 and later pass the connection first
         def _insert_record(*insert)
           job = ActiveSupport::IsolatedExecutionState[:solid_queue_job_being_created]
           return super unless job&.class == self
@@ -24,18 +20,14 @@ module SolidQueue
         end
       end
 
-      # Set by an adapter that made the job ready, or blocked, with its INSERT
       attr_writer :made_ready_on_insert
 
-      # Whether the save in progress opened its own transaction, rather than
-      # joining one already open.
       def saving_in_own_transaction?
         @saving_in_own_transaction
       end
 
       def with_transaction_returning_status
-        # A thread without a connection has no transaction open, except on a
-        # pinned connection, whose transaction the adapter also checks for
+        # The adapter also checks for a pinned connection's transaction
         @saving_in_own_transaction = new_record? && !self.class.connection_pool.active_connection?&.transaction_open?
         super
       ensure
@@ -47,9 +39,7 @@ module SolidQueue
       end
 
       private
-        # Wraps the create callbacks, so the flag set by the insert holds
-        # for the after_create callbacks and is cleared once they've run,
-        # even if the save fails.
+        # Clears the flag once the create callbacks have run, even on failure
         def _create_record(...)
           state = ActiveSupport::IsolatedExecutionState
           outer, state[:solid_queue_job_being_created] = state[:solid_queue_job_being_created], self

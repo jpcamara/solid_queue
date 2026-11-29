@@ -24,8 +24,6 @@ module SolidQueue
         self.class.database_adapter.unblock_next(self)
       end
 
-      # The unblock that works on every database, a statement at a time.
-      # DatabaseAdapters::Base#unblock_next runs it.
       def unblock_next_blocked_job_in_steps
         if release_concurrency_lock
           release_next_blocked_job
@@ -61,7 +59,7 @@ module SolidQueue
         job_class ? job_class.concurrency_duration : SolidQueue.default_concurrency_control_period
       end
 
-      # The most jobs that can wait blocked on the job's key, or nil for no cap
+      # nil for no cap
       def concurrency_max_blocked
         job_class&.concurrency_max_blocked
       end
@@ -84,9 +82,6 @@ module SolidQueue
         blocked_execution.present?
       end
 
-      # Whether the job, not inserted yet, would be discarded once inserted,
-      # being due on a key with no slot free and max_blocked jobs blocked on
-      # it. It's then discarded without being inserted.
       def discardable_on_enqueue?
         due? && blocked_queue_full?
       end
@@ -123,11 +118,9 @@ module SolidQueue
           arguments[CONCURRENCY_LOCK_KEY]
         end
 
-        # Whether this job would be discarded because its key has no free slot
-        # and already has max_blocked jobs waiting. Checked before taking the
-        # key's lock, so enqueues on a busy key don't wait their turn for the
-        # lock only to be discarded. Not locking is safe: a blocked job seen
-        # here hasn't started, so it runs after this enqueue.
+        # Checked before taking the key's lock, so enqueues on a busy key don't
+        # wait for it only to be discarded. A blocked job seen here hasn't
+        # started, so it runs after this enqueue.
         def blocked_queue_full?
           concurrency_limited? && concurrency_max_blocked.present? && !concurrency_on_conflict.discard? &&
             self.class.database_adapter.full_with_blocked?(concurrency_key, concurrency_max_blocked)
@@ -145,7 +138,6 @@ module SolidQueue
           return self.class.database_adapter.create_execution(BlockedExecution, self) unless concurrency_max_blocked
 
           transaction do
-            # Lock the key to serialize concurrent enqueues racing to fill the cap.
             self.class.database_adapter.lock_concurrency_key(concurrency_key)
 
             if BlockedExecution.where(concurrency_key: concurrency_key).count < concurrency_max_blocked

@@ -4,23 +4,14 @@ module SolidQueue
   module DatabaseAdapters
     class Postgresql
       module Enqueuing
-        # Inserts a job that's due with its ready execution in one statement,
-        # instead of an INSERT for each. A job in a batch is counted into the
-        # batch and tracked by the same statement, which inserts nothing when
-        # the batch has finished. A job with a concurrency limit takes its slot
-        # in it too, and is inserted blocked if there's none. One that discards
-        # on conflict isn't inserted without a slot, and one that caps its
-        # blocked jobs is inserted blocked only while fewer than max_blocked
-        # are, and isn't inserted otherwise, as if discarded after its insert.
-        # Others are inserted as in Base.
+        # Inserts a due job with its ready execution in one statement, which
+        # also counts it into its batch and takes its concurrency slot, if any.
+        # A job that would be discarded, without a slot or over its
+        # max_blocked, isn't inserted.
         #
-        # Active Record begins a transaction only when something first runs in
-        # it. When the job's save opened its transaction, nothing has run in it
-        # yet, and no callback can write after the insert, the statement is the
-        # save's only write: it runs on its own and commits by itself, and the
-        # transaction, never begun, sends neither BEGIN nor COMMIT. after_commit
-        # callbacks still run when the save ends. Otherwise the statement runs
-        # inside the transaction, so what callbacks write goes with it.
+        # When the statement is the save's only write, it runs without BEGIN and
+        # COMMIT: Active Record begins a transaction lazily, so one that nothing
+        # else ran in is never begun.
         def insert_job(job, connection, values, returning)
           return super unless insertable_ready?(job, connection)
 
@@ -53,14 +44,13 @@ module SolidQueue
             inserted = Array.new(binds.size) { |i| "$#{i + 1}" }
             ready_columns = ReadyExecution.assumable_attributes_from_job.map(&quote).join(", ")
             returned = returning.map { |name| "job.#{quote.(name)}" }
-            # Only what's read from the job, so the arguments aren't returned
             from_job = [ "id", "created_at", *ReadyExecution.assumable_attributes_from_job, *returning ]
             from_job << "batch_id" if job.batched?
             from_job << "concurrency_key" if job.concurrency_limited?
             ctes, inserted_if, insertable_if, ready_if = [], nil, nil, nil
 
-            # Counted first, as BatchExecution.create_all_from_jobs does, and
-            # nothing else is written unless the batch was still unfinished.
+            # Counted first, as BatchExecution.create_all_from_jobs does. Nothing
+            # else is written if the batch has finished.
             if job.batched?
               ctes << <<~SQL
                 batch AS (
@@ -72,10 +62,7 @@ module SolidQueue
               inserted_if = "EXISTS (SELECT 1 FROM batch)"
             end
 
-            # The job takes a slot as Semaphore.wait does: it creates the
-            # semaphore with the rest of its limit, or takes one from the
-            # semaphore there if any is left. It's made ready if it got one and
-            # blocked if not, and the slot it got is recorded in its arguments.
+            # Takes a slot as Semaphore.wait does, and blocks the job without one
             if job.concurrency_limited?
               expires_at, limit = bind.(job.concurrency_duration.from_now, Semaphore, :expires_at), bind.(job.concurrency_limit, Semaphore, :value)
               now = bind.(Time.current, Semaphore, :created_at)
@@ -86,8 +73,7 @@ module SolidQueue
 
               if job.concurrency_on_conflict.discard?
                 insertable_if = "EXISTS (SELECT 1 FROM semaphore)"
-              # As block does. The key is locked before the statement starts, so
-              # it counts what the last enqueue on the key committed.
+              # The key is locked before the statement starts
               elsif job.concurrency_max_blocked
                 max_blocked = bind.(job.concurrency_max_blocked, Semaphore, :value)
                 insertable_if = "(EXISTS (SELECT 1 FROM semaphore) OR (#{max_blocked} > 0 AND NOT EXISTS (
@@ -96,7 +82,6 @@ module SolidQueue
               end
 
               arguments = values.keys.index { |name| name.to_s == "arguments" }
-              # Added last, as record_concurrency_lock adds it
               lock = "',#{connection.quote_string(Job::ConcurrencyControls::CONCURRENCY_LOCK_KEY.to_json)}:{\"semaphore_id\":' || (SELECT id FROM semaphore) || ',\"limit\":' || #{limit} || '}}'"
               inserted[arguments] = "COALESCE(left(#{inserted[arguments]}, -1) || #{lock}, #{inserted[arguments]})"
               returned << "(SELECT id FROM semaphore)"
@@ -132,21 +117,20 @@ module SolidQueue
               SQL
             end
 
-            # A statement that can discard the job returns a row whether or not
-            # the job was inserted, ending with whether it was counted into its
-            # batch.
+            # Returns a row either way, ending with whether it was counted into its
+            # batch
             sql = if discardable_in_statement?(job)
               "WITH #{ctes.join(", ")} SELECT #{returned.join(", ")}, #{job.batched? ? "EXISTS (SELECT 1 FROM batch)" : "true"} FROM (SELECT) one LEFT JOIN job ON true".squish
             else
               "WITH #{ctes.join(", ")} SELECT #{returned.join(", ")} FROM job".squish
             end
 
-            # As the INSERT it replaces would
+            # select_all doesn't clear the query cache, as a write would
             ActiveRecord::Base.clear_query_caches_for_current_thread if connection.pool.dirties_query_cache
 
             with_slots_locked(connection, job.concurrency_limited? ? [ job.concurrency_key ] : [], batches_of: [ job ]) do
               lock_semaphore_first(connection, job) if capped?(job)
-              # Not when locking the key ran a statement in the transaction first
+              # Not once locking the key has run a statement in the transaction
               eligible = job.saving_in_own_transaction? && connection.open_transactions == 1 &&
                 !connection.current_transaction.materialized? && !connection.current_transaction.isolation_level &&
                 nothing_written_after_insert?(job)
@@ -157,15 +141,8 @@ module SolidQueue
             end
           end
 
-          # A connection that allows writes, since Active Record takes a
-          # statement starting with WITH for a read and wouldn't stop it, and
-          # that uses INSERT ... RETURNING. Its internal_exec_query is gone on
-          # Rails main.
-          #
-          # Not a job that caps its blocked jobs with a limit below 1, as its key
-          # may be locked by creating its semaphore with every slot free, and it
-          # has none. Nor one whose class doesn't load, which skips its limits,
-          # nor one whose arguments the statement can't add its slot to.
+          # Active Record takes a WITH statement for a read, so it wouldn't block
+          # the write. internal_exec_query is gone on Rails main.
           def insertable_ready?(job, connection)
             !connection.preventing_writes? && connection.use_insert_returning? && connection.respond_to?(:internal_exec_query) &&
               job.due? &&
@@ -173,8 +150,7 @@ module SolidQueue
                 (!capped?(job) || job.concurrency_limit >= 1) && slot_recordable_in_arguments?(job)))
           end
 
-          # A job that caps its blocked jobs and blocks on conflict, as one that
-          # discards on conflict has no blocked jobs to count
+          # One that discards on conflict has no blocked jobs to count
           def capped?(job)
             job.concurrency_max_blocked && !job.concurrency_on_conflict.discard?
           end
@@ -183,15 +159,12 @@ module SolidQueue
             job.concurrency_limited? && (job.concurrency_on_conflict.discard? || job.concurrency_max_blocked)
           end
 
-          # The statement adds the slot's entry ahead of the serialized arguments'
-          # first key, so they need one, and mustn't have the entry already.
+          # The slot's entry goes before the arguments' first key
           def slot_recordable_in_arguments?(job)
             job.arguments.is_a?(Hash) && job.arguments.any? && !job.arguments.key?(Job::ConcurrencyControls::CONCURRENCY_LOCK_KEY)
           end
 
-          # Whether every callback that runs after the insert, inside the save's
-          # transaction (after and around save and create, and before_commit), is
-          # one that doesn't write for a job made ready on insert.
+          # Callbacks that run after the insert in the save's transaction
           def nothing_written_after_insert?(job)
             callbacks = [ *job.class._save_callbacks, *job.class._create_callbacks ].reject { |callback| callback.kind == :before }
             (callbacks + job.class._before_commit_callbacks.to_a).all? do |callback|

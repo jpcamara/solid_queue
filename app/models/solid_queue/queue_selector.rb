@@ -18,9 +18,7 @@ module SolidQueue
       end
     end
 
-    # The relations by queue name, or :all for the one of every queue: a
-    # symbol, so a queue named "*" can't be taken for it. Empty when there's
-    # no queue to read from.
+    # By queue name, or :all, a symbol so a queue named "*" isn't taken for it
     def relations_by_queue
       case
       when all?  then { all: relation.all }

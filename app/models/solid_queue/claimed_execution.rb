@@ -6,9 +6,7 @@ module SolidQueue
 
     scope :orphaned, -> { where.missing(:process) }
 
-    # A worker's SolidQueue::Finisher, which finishes the execution together
-    # with others once it has run successfully, unless its job is
-    # concurrency-limited. Otherwise, it's finished right away.
+    # Finishes successful executions in groups, except concurrency-limited ones
     attr_accessor :finisher
 
     class Result < Struct.new(:success, :error)
@@ -29,7 +27,7 @@ module SolidQueue
     end
 
     class << self
-      # with_jobs loads each claim's job in the query that loads the claims
+      # with_jobs loads the claims' jobs in the same query
       def claiming(job_ids, process_id, with_jobs: false, &block)
         job_data = Array(job_ids).collect { |job_id| { job_id: job_id, process_id: process_id } }
 
@@ -96,8 +94,6 @@ module SolidQueue
       end
     end
 
-    # Marks the job finished and deletes the claim, then unblocks the next
-    # job if the job is concurrency-limited
     def finish
       finalizing { finished }
     end
@@ -119,9 +115,8 @@ module SolidQueue
       finalize { job.failed_with(error) }
     end
 
-    # Runs the block and deletes the claim, in a transaction holding the
-    # claim's lock, unless the claim is already gone. Returns whether it was
-    # there.
+    # Runs the block and deletes the claim in one transaction holding its lock,
+    # unless the claim is already gone. Returns whether it was there.
     def finalize_claim
       unless_already_finalized do
         yield
@@ -130,8 +125,7 @@ module SolidQueue
       end
     end
 
-    # As finalize_claim, without reading the claim first: deleting it tells
-    # whether it was there, and locks it as the read did.
+    # As finalize_claim, deleting the claim instead of reading it first
     def finalize_claim_by_deleting
       transaction do
         next false unless self.class.unscoped.where(id: id).delete_all == 1
@@ -165,7 +159,7 @@ module SolidQueue
       def finished
         finalized = self.class.database_adapter.finish(self)
 
-        # As in finalize
+        # Outside the finish transaction, as in finalize
         job.unblock_next_blocked_job if finalized
       end
 
