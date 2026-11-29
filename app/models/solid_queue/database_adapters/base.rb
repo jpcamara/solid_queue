@@ -13,14 +13,12 @@ module SolidQueue
         Job.create_all_and_prepare_for_execution(active_jobs)
       end
 
-      # Releases a blocked execution if its job gets a concurrency slot,
-      # making the job ready, and fails a job whose class doesn't load.
+      # Makes the blocked job ready if it gets a concurrency slot
       def release(blocked_execution)
         blocked_execution.release_in_steps
       end
 
-      # Gives back the concurrency slot the job holds, if any, and releases
-      # the next job blocked on its concurrency key.
+      # Gives back the job's slot and releases the next job blocked on its key
       def unblock_next(job)
         job.unblock_next_blocked_job_in_steps
       end
