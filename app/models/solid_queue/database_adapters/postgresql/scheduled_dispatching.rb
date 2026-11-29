@@ -4,25 +4,12 @@ module SolidQueue
   module DatabaseAdapters
     class Postgresql
       module ScheduledDispatching
-        # With SolidQueue.dispatch_cursors, a dispatcher remembers the position
-        # (scheduled_at, priority, job_id) of the last scheduled job it
-        # selected, and selects the next ones after it, in one seek of the
-        # dispatch index, instead of reading due jobs from its start. Jobs
-        # dispatched earlier leave their index entries behind until vacuum
-        # removes them, which it can't while an older transaction is open, and
-        # every poll from the start would read through them all again.
-        #
-        # A job can come in behind the position: one committed after the
-        # dispatcher passed its place, one skipped while another dispatcher had
-        # it locked and then left, or one whose scheduled_at, set by the
-        # clock of the process that enqueued it, is behind the dispatcher's.
-        # So every dispatch_cursors_full_pass_interval (less up to a quarter,
-        # so dispatchers started together don't line up), and after any pass
-        # from the start that fills its batch, the dispatcher reads from the
-        # start, as without cursors. Such a job waits for that pass.
-        #
-        # Positions are kept per process and database, and start over in a
-        # forked process. A pass that finds nothing keeps the position.
+        # With SolidQueue.dispatch_cursors, the dispatcher seeks past the last
+        # job it selected instead of reading through the dead index entries
+        # earlier dispatches left. A job can still land behind the position (a
+        # late commit, one another dispatcher held, a clock behind), so every
+        # dispatch_cursors_full_pass_interval, jittered, and after a full pass
+        # that fills its batch, it reads from the start.
         def dispatch_scheduled(batch_size)
           return super unless SolidQueue.dispatch_cursors
 
@@ -35,12 +22,10 @@ module SolidQueue
           end
         end
 
-        # Forgets every position, as a new process would
         def reset_dispatch_cursors!
           @dispatch_cursors = nil
         end
 
-        # Makes the next pass of every dispatcher in this process read from the start
         def expire_dispatch_full_passes!
           @dispatch_cursors&.each_value(&:expire_full_pass)
         end
