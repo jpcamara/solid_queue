@@ -4,15 +4,10 @@ module SolidQueue
   module DatabaseAdapters
     class Postgresql
       module Enqueuing
-        # Inserts a job that's due with its ready execution in one statement,
-        # instead of an INSERT for each. A job in a batch is counted into the
-        # batch and tracked by the same statement, which inserts nothing when
-        # the batch has finished. A job with a concurrency limit takes its slot
-        # in it too, and is inserted blocked if there's none. One that discards
-        # on conflict isn't inserted without a slot, and one that caps its
-        # blocked jobs is inserted blocked only while fewer than max_blocked
-        # are, and isn't inserted otherwise, as if discarded after its insert.
-        # Others are inserted as in Base.
+        # Inserts a due job with its ready execution in one statement, which
+        # also counts it into its batch and takes its concurrency slot, if any.
+        # A job that would be discarded, without a slot or over its
+        # max_blocked, isn't inserted.
         #
         # When the statement is the save's only write, it runs without BEGIN and
         # COMMIT: Active Record begins a transaction lazily, so one that nothing
@@ -78,8 +73,7 @@ module SolidQueue
 
               if job.concurrency_on_conflict.discard?
                 insertable_if = "EXISTS (SELECT 1 FROM semaphore)"
-              # As block does. The key is locked before the statement starts, so
-              # it counts what the last enqueue on the key committed.
+              # The key is locked before the statement starts
               elsif job.concurrency_max_blocked
                 max_blocked = bind.(job.concurrency_max_blocked, Semaphore, :value)
                 insertable_if = "(EXISTS (SELECT 1 FROM semaphore) OR (#{max_blocked} > 0 AND NOT EXISTS (
@@ -123,9 +117,8 @@ module SolidQueue
               SQL
             end
 
-            # A statement that can discard the job returns a row whether or not
-            # the job was inserted, ending with whether it was counted into its
-            # batch.
+            # Returns a row either way, ending with whether it was counted into its
+            # batch
             sql = if discardable_in_statement?(job)
               "WITH #{ctes.join(", ")} SELECT #{returned.join(", ")}, #{job.batched? ? "EXISTS (SELECT 1 FROM batch)" : "true"} FROM (SELECT) one LEFT JOIN job ON true".squish
             else
@@ -137,7 +130,7 @@ module SolidQueue
 
             with_slots_locked(connection, job.concurrency_limited? ? [ job.concurrency_key ] : [], batches_of: [ job ]) do
               lock_semaphore_first(connection, job) if capped?(job)
-              # Not when locking the key ran a statement in the transaction first
+              # Not once locking the key has run a statement in the transaction
               eligible = job.saving_in_own_transaction? && connection.open_transactions == 1 &&
                 !connection.current_transaction.materialized? && !connection.current_transaction.isolation_level &&
                 nothing_written_after_insert?(job)
@@ -148,15 +141,8 @@ module SolidQueue
             end
           end
 
-          # A connection that allows writes, since Active Record takes a
-          # statement starting with WITH for a read and wouldn't stop it, and
-          # that uses INSERT ... RETURNING. Its internal_exec_query is gone on
-          # Rails main.
-          #
-          # Not a job that caps its blocked jobs with a limit below 1, as its key
-          # may be locked by creating its semaphore with every slot free, and it
-          # has none. Nor one whose class doesn't load, which skips its limits,
-          # nor one whose arguments the statement can't add its slot to.
+          # Active Record takes a WITH statement for a read, so it wouldn't block
+          # the write. internal_exec_query is gone on Rails main.
           def insertable_ready?(job, connection)
             !connection.preventing_writes? && connection.use_insert_returning? && connection.respond_to?(:internal_exec_query) &&
               job.due? &&
@@ -164,8 +150,7 @@ module SolidQueue
                 (!capped?(job) || job.concurrency_limit >= 1) && slot_recordable_in_arguments?(job)))
           end
 
-          # A job that caps its blocked jobs and blocks on conflict, as one that
-          # discards on conflict has no blocked jobs to count
+          # One that discards on conflict has no blocked jobs to count
           def capped?(job)
             job.concurrency_max_blocked && !job.concurrency_on_conflict.discard?
           end

@@ -4,26 +4,13 @@ module SolidQueue
   module DatabaseAdapters
     class Postgresql
       module BulkEnqueuing
-        # The due jobs with concurrency limits in a perform_all_later take
-        # their slots for the whole set in two statements, before the jobs are
-        # inserted, instead of one at a time after. The first creates the
-        # semaphores that don't exist yet, with the slots taken from them
-        # already counted, and locks the ones that do. The second takes slots
-        # from those, as many as each has left. Each job that got a slot is
-        # inserted with it recorded in its arguments, so it isn't updated
-        # afterwards, and is then made ready with the others; the rest are
-        # inserted blocked. A job that discards on conflict and gets no slot,
-        # or that caps its blocked jobs and finds max_blocked of them blocked
-        # already, counting those of the set ahead of it, isn't inserted, as
-        # if discarded after its insert.
-        #
-        # The jobs on a semaphore get its slots in the order they were given,
-        # as dispatching them one at a time would. Locks are taken in the order
-        # the other enqueues take them: the set's batches first, then the
-        # semaphores by key, so sets and single jobs enqueued at the same time
-        # don't deadlock. A set with the same job twice, or with limited jobs
-        # take_all_slots can't take slots for, is inserted first and then
-        # dispatched, and a set without limited jobs is enqueued as in Base.
+        # Due limited jobs take their slots for the whole set before they're
+        # inserted, in two statements: one creates the missing semaphores and
+        # locks the others, one takes slots from those. Slots go in the order
+        # the jobs were given. A job that would be discarded, without a slot or
+        # over its max_blocked, isn't inserted. Batches are locked before
+        # semaphores, by key, as single enqueues lock them, so the two don't
+        # deadlock.
         def enqueue_all(active_jobs)
           return super unless active_jobs.any?(&:concurrency_limited?)
 
@@ -60,9 +47,7 @@ module SolidQueue
             (others.any? ? Job.dispatch_all(others) : []) + taken
           end
 
-          # The slot each due limited job of the set got, by its Active Job id,
-          # as take_all_slots gives them. Nil when the set isn't taking its
-          # slots this way. Keys are the ones the jobs are stored with.
+          # Returns nil when the set can't take its slots this way
           def take_slots_on_enqueue(active_jobs, job_rows)
             limited = job_rows.map { |attributes| Job.new(attributes) }.select { |job| job.concurrency_limited? && job.due? }
             return if limited.empty? || active_jobs.map(&:job_id).uniq.size < active_jobs.size || !slots_takeable_for_all?(limited)
@@ -70,11 +55,8 @@ module SolidQueue
             Job.with_connection { |connection| take_all_slots(connection, limited, batches_of: active_jobs) }.transform_keys(&:active_job_id)
           end
 
-          # Takes slots for the jobs, due and with concurrency limits, giving
-          # those on a key its slots in the order they're given. Returns, by
-          # job, the slot it got, as recorded in its arguments, nil if it's to
-          # be blocked, or false if it's discarded. The batches of the jobs in
-          # batches_of are locked first.
+          # Slots go to the jobs on a key in the order given. Returns each job's
+          # slot, nil to block it, or false to discard it.
           def take_all_slots(connection, jobs, batches_of:)
             by_key = jobs.group_by(&:concurrency_key).sort.to_h
 
@@ -106,10 +88,7 @@ module SolidQueue
             end
           end
 
-          # Whether take_all_slots can take slots for all the jobs: their
-          # classes load, so their limits are known, their limits are at least
-          # 1, since taking a slot from a limit below 1 creates the semaphore
-          # below zero, and the jobs on a key have the same limit and duration.
+          # A limit below 1 would create the semaphore below zero
           def slots_takeable_for_all?(jobs)
             jobs.all? { |job| job.job_class.present? && job.concurrency_limit >= 1 } &&
               jobs.group_by(&:concurrency_key).values.all? { |on_key| on_key.map { |job| [ job.concurrency_limit, job.concurrency_duration ] }.uniq.one? }
@@ -119,9 +98,7 @@ module SolidQueue
             BlockedExecution.insert_all(jobs.map { |job| BlockedExecution.attributes_from_job(job).merge(job_id: job.id, expires_at: job.concurrency_duration.from_now) }) if jobs.any?
           end
 
-          # How many jobs are blocked on each key with jobs that cap them, up to
-          # the most any of them allows, which is all the cap needs. Counted
-          # after the keys are locked, so it's what the last holder committed.
+          # Counted up to the highest cap, after the keys are locked
           def count_blocked(connection, max_blocked_by_key)
             return {} if max_blocked_by_key.empty?
 
@@ -131,9 +108,8 @@ module SolidQueue
             SQL
           end
 
-          # Single enqueues and stock dispatch count a job into its batch before
-          # taking its slot, so the set locks its batches first too. Takes jobs
-          # or Active Jobs.
+          # Single enqueues lock a job's batch before its semaphore, so this does too.
+          # Takes jobs or Active Jobs.
           def lock_batches(connection, jobs)
             batch_ids = Batch.migrated? ? jobs.filter_map(&:batch_id).uniq.sort : []
             return if batch_ids.empty?
