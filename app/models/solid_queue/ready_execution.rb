@@ -11,9 +11,7 @@ module SolidQueue
         database_adapter.claim(queue_list, process_id, limit)
       end
 
-      # Yields each queue's relation from queue_list, in order, with how many
-      # are left to claim of limit, given what the block returned for the
-      # queues before, and returns all it returned.
+      # Yields each queue's relation with how many are left to claim
       def claim_from_each_queue(queue_list, limit)
         QueueSelector.new(queue_list, self).scoped_relations.flat_map do |queue_relation|
           next [] if limit <= 0
@@ -28,8 +26,6 @@ module SolidQueue
         QueueSelector.new(queue_list, self).scoped_relations.map(&:count).sum
       end
 
-      # The claim that works on every database, in one transaction.
-      # DatabaseAdapters::Base#claim runs it.
       def claim_in_transaction(queue_relation, process_id, limit)
         transaction do
           candidates = select_candidates(queue_relation, limit)
