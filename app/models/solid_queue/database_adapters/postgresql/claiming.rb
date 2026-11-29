@@ -4,13 +4,8 @@ module SolidQueue
   module DatabaseAdapters
     class Postgresql
       module Claiming
-        # Claims in one statement: it locks the next ready executions, as Base
-        # does, inserts their claims, deletes the ready executions and returns
-        # the claims with their jobs, which are loaded with them. That's instead
-        # of selecting, inserting, loading the claims back and deleting, in a
-        # transaction, then loading each job on its own before performing it.
-        # It's a statement per queue, as Base has a transaction per queue.
-        # Connections that prevent writes claim as in Base.
+        # Locks, claims and deletes the candidates in one statement per queue,
+        # returning the claims with their jobs loaded.
         def claim(queue_list, process_id, limit)
           ReadyExecution.with_connection do |connection|
             return super if connection.preventing_writes?
@@ -25,8 +20,7 @@ module SolidQueue
 
         private
           def claim_in_one_statement(connection, queue_relation, process_id, limit)
-            # With its values in the text, which may quote queue names, so
-            # there's a prepared statement per queue and limit
+            # Values inlined, so there's a prepared statement per queue and limit
             candidates = queue_relation.ordered.limit(limit).non_blocking_lock.select(:id, :job_id).to_sql
 
             run_claim(connection, "WITH candidates AS (#{candidates}), #{claim_sql}", [ process_id ]).map { |row| claim_from(row) }
@@ -57,7 +51,7 @@ module SolidQueue
             end
           end
 
-          # Follows the candidates' query. $1 is the process's id.
+          # $1 is the process id
           def claim_sql
             @claim_sql ||= begin
               ready, claims, jobs = ReadyExecution.quoted_table_name, ClaimedExecution.quoted_table_name, Job.quoted_table_name
