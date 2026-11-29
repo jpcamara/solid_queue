@@ -4,16 +4,10 @@ module SolidQueue
   module DatabaseAdapters
     class Postgresql
       module Finishing
-        # Finishes in one statement, which deletes the claim and marks the job
-        # finished, instead of locking the claim, updating the job and deleting
-        # the claim. The claim is deleted first, as it was locked first, and the
-        # job is updated only if the claim was still there, so a claim released
-        # or pruned meanwhile leaves the job alone, as in Base.
-        #
-        # It's for jobs kept once finished and not in a batch, whose update
-        # counts them out of it, with nothing else to save, finished outside a
-        # transaction, as workers finish them. Callbacks on the job's update
-        # don't run for it. Others finish as in Base.
+        # Deletes the claim and marks the job finished in one statement. A claim
+        # already gone leaves the job alone. Only for jobs kept once finished,
+        # not in a batch, with nothing else to save; callbacks on the job's
+        # update don't run.
         def finish(claimed_execution)
           return super unless finishable_in_one_statement?([ claimed_execution ])
 
@@ -50,7 +44,7 @@ module SolidQueue
           # Returns the ids of the jobs it finished
           def delete_claims_and_finish_jobs(claimed_executions, now)
             ClaimedExecution.with_connection do |connection|
-              # As the UPDATE and DELETE it replaces would
+              # select_all doesn't clear the query cache, as a write would
               ActiveRecord::Base.clear_query_caches_for_current_thread if connection.pool.dirties_query_cache
 
               # One claim has its own statement, as before there were groups
