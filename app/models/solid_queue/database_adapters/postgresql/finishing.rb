@@ -40,7 +40,7 @@ module SolidQueue
             # select_all doesn't clear the query cache, as a write would
             ActiveRecord::Base.clear_query_caches_for_current_thread if connection.pool.dirties_query_cache
 
-                        connection.select_all(finish_sql(Job.record_timestamps),
+            connection.select_all(finish_sql(Job.record_timestamps),
               "SolidQueue::ClaimedExecution Finish", [ claimed_execution.id, now ], preparable: true).length
           end
 
