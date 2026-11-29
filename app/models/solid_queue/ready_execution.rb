@@ -19,8 +19,6 @@ module SolidQueue
         QueueSelector.new(queue_list, self).scoped_relations.map(&:count).sum
       end
 
-      # The claim that works on every database, in one transaction.
-      # DatabaseAdapters::Base#claim runs it.
       def claim_in_transaction(queue_relation, process_id, limit)
         transaction do
           candidates = select_candidates(queue_relation, limit)
