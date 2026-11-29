@@ -51,14 +51,10 @@ module SolidQueue
         end
       end
 
-      # The bulk enqueue that works on every database, in the caller's
-      # transaction. DatabaseAdapters::Base#enqueue_all runs it.
       def create_all_and_prepare_for_execution(active_jobs)
         prepare_all_for_execution(create_all_from_active_jobs(active_jobs))
       end
 
-      # Inserts the rows given by attributes_from_active_job, and returns
-      # their jobs.
       def create_all_from_rows(job_rows)
         insert_all(job_rows)
         where(active_job_id: job_rows.map { |attributes| attributes[:active_job_id] }).order(id: :asc)

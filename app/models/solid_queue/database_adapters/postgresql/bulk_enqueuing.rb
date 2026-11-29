@@ -27,8 +27,7 @@ module SolidQueue
         def enqueue_all(active_jobs)
           return super unless active_jobs.any?(&:concurrency_limited?)
 
-          # The jobs are serialized before any slot is taken, so a job that
-          # can't be fails the set before it takes one.
+          # Serialized first, so a job that can't be fails before taking a slot
           job_rows = active_jobs.map { |active_job| Job.attributes_from_active_job(active_job) }
           if slots = Job.with_connection { |connection| take_all_slots(connection, active_jobs, job_rows) }
             discarded, job_rows = job_rows.partition { |attributes| slots[attributes[:active_job_id]] == false }
@@ -44,8 +43,6 @@ module SolidQueue
           jobs = Job.create_all_from_rows(job_rows)
           return Job.prepare_all_for_execution(jobs) unless slots
 
-          # As Job.prepare_all_for_execution, dispatching those given a slot,
-          # or none, without taking one again
           Job.batch_all(jobs)
           due, not_yet_due = jobs.partition(&:due?)
           dispatch_all_with_slots(due, slots) + Job.schedule_all(not_yet_due)
@@ -118,9 +115,8 @@ module SolidQueue
               limited.group_by { |_, attributes| attributes[:concurrency_key] }.values.all? { |pairs| pairs.map { |job, _| [ job.class.concurrency_limit, job.class.concurrency_duration ] }.uniq.one? }
           end
 
-          # Single enqueues and stock dispatch count a job into its batch before
-          # taking its slot, so the set locks its batches first too. Takes jobs
-          # or Active Jobs.
+          # Single enqueues lock a job's batch before its semaphore, so this does too.
+          # Takes jobs or Active Jobs.
           def lock_batches(connection, jobs)
             batch_ids = Batch.migrated? ? jobs.filter_map(&:batch_id).uniq.sort : []
             return if batch_ids.empty?

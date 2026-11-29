@@ -1,7 +1,4 @@
-# The table DatabaseAdapters::PostgresqlWithSemaphoreLog keeps semaphores in.
-# A semaphore is the newest row of its key, until that row expires. Taking or
-# giving back a slot inserts a row, and the dispatcher's concurrency
-# maintenance deletes the rows that newer ones replaced or that expired.
+# For DatabaseAdapters::PostgresqlWithSemaphoreLog
 class CreateSolidQueueSemaphoreLog < ActiveRecord::Migration[7.1]
   def change
     create_table :solid_queue_semaphore_log do |t|

@@ -3,22 +3,14 @@
 module SolidQueue
   module DatabaseAdapters
     class Postgresql
-      # Semaphores kept in solid_queue_semaphore_log, where taking or giving
-      # back a slot inserts a row, instead of a row per key that every slot
-      # taken and given back updates. A key's semaphore is its newest row,
-      # until that row expires.
+      # Semaphores in an insert-only log: taking or giving back a slot inserts
+      # a row, and a key's semaphore is its newest unexpired row. Updating a
+      # row per key leaves dead versions that every lookup walks while vacuum
+      # is held back; here the newest row is the first index entry read.
       #
-      # An updated row leaves its old version behind until vacuum removes it,
-      # and vacuum can't while any transaction older than it is open, on the
-      # primary or, with hot_standby_feedback, on a replica. A busy key's index
-      # entries then lead to thousands of dead versions, and every lookup walks
-      # them. Here a key's newest row is the first index entry read, however
-      # many rows came before it, deleted or not.
-      #
-      # Callers on a key take turns through an advisory lock on it, held until
-      # their transaction ends, taken in a statement of its own: under READ
-      # COMMITTED, each statement sees what was committed before it started, so
-      # the statement after the lock sees what the last holder committed.
+      # Callers on a key take turns through a transaction-level advisory lock,
+      # taken in its own statement, so under READ COMMITTED the next statement
+      # sees what the last holder committed.
       module SemaphoreLog
         LOG = "solid_queue_semaphore_log"
 
@@ -98,16 +90,14 @@ module SolidQueue
         end
 
         private
-          # Runs the block with the keys' advisory locks taken, in byte order, in
-          # a transaction, which the locks are held until the end of. The
-          # batches of the jobs given are locked first, as other enqueues count
-          # a job into its batch before taking its slot.
+          # Runs the block in a transaction holding the keys' advisory locks,
+          # taken in byte order after the jobs' batches, as other enqueues do.
           def with_slots_locked(connection, keys, batches_of: [])
             return yield if keys.empty?
 
             connection.transaction do
               lock_batches(connection, batches_of)
-              # The locks are taken in a subquery, so their void results aren't returned
+              # In a subquery, so the locks' void results aren't returned
               isolation = connection.select_values(<<~SQL.squish, "#{Semaphore.name} Lock", [ json_bind(keys.uniq) ]).first
                 SELECT current_setting('transaction_isolation') FROM (
                   SELECT pg_advisory_xact_lock(hashtextextended('#{LOG}/' || key, 0))
@@ -132,8 +122,7 @@ module SolidQueue
             "(SELECT * FROM (SELECT semaphore_id, value, expires_at FROM #{LOG} WHERE key = #{key} ORDER BY id DESC LIMIT 1) newest WHERE expires_at > #{now})"
           end
 
-          # Creating the semaphore always takes a slot, even with a limit of 0,
-          # as in Semaphore.wait. A new semaphore's id is its first row's.
+          # Creating the semaphore takes a slot even with a limit of 0, as Semaphore.wait does
           def take_slot_sql(key:, limit:, expires_at:, now:, condition: nil)
             <<~SQL
               INSERT INTO #{LOG} (id, key, semaphore_id, value, expires_at, created_at)
