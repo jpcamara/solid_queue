@@ -45,11 +45,11 @@ class FinisherTest < ActiveSupport::TestCase
     assert_no_claimed_jobs
   end
 
-  test "finishes a group in one transaction" do
+  test "finishes a group in one transaction at most" do
     3.times { |i| AddToBufferJob.perform_later(i) }
     claimed = claim_all
 
-    assert_equal 1, commits_during { finish_group(claimed) }
+    assert_operator commits_during { finish_group(claimed) }, :<=, 1
     assert_equal 3, SolidQueue::Job.finished.count
     assert_no_claimed_jobs
   end

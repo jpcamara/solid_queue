@@ -199,7 +199,7 @@ class SolidQueue::ClaimedExecutionFinishInOneStatementTest < ActiveSupport::Test
     assert_equal [ claimed.first.job_id, claimed.third.job_id ].sort, SolidQueue::Job.finished.pluck(:id).sort
     assert [ claimed.first, claimed.third ].all? { |claimed_execution| claimed_execution.job.finished? && !claimed_execution.job.changed? }
     assert_not gone.job.finished?
-    assert_equal [ "BEGIN", "WITH", "COMMIT" ], verbs(statements), statements if postgresql?
+    assert_equal finish_verbs, verbs(statements), statements if postgresql?
   end
 
   test "a group with a batched job is finished as in Base" do

@@ -12,19 +12,19 @@ class SolidQueue::DatabaseAdapters::MysqlTest < ActiveSupport::TestCase
     jobs = 3.times.map { |i| AddToBufferJob.perform_later(i) }
 
     claimed = nil
-    queries = queries_during { claimed = @adapter.claim(SolidQueue::ReadyExecution.queued_as("background"), @process.id, 2) }
+    queries = queries_during { claimed = @adapter.claim("background", @process.id, 2) }
 
     assert_equal jobs.first(2).map(&:provider_job_id), claimed.map(&:job_id).sort
     assert_equal [ @process.id ], claimed.map(&:process_id).uniq
     assert_equal 1, SolidQueue::ReadyExecution.count
-    assert_equal 4, queries.size, queries.join("\n")
+    assert_equal 5, queries.size, queries.join("\n")
 
     assert_empty queries_during { claimed.each { |claim| assert_equal claim.job_id, claim.job.id } }
     assert_equal "AddToBufferJob", claimed.first.job.class_name
   end
 
   test "claim returns nothing when nothing is ready" do
-    assert_empty @adapter.claim(SolidQueue::ReadyExecution.queued_as("background"), @process.id, 2)
+    assert_empty @adapter.claim("background", @process.id, 2)
   end
 
   test "finish deletes the claim and finishes the job without reading the claim" do
@@ -85,7 +85,7 @@ class SolidQueue::DatabaseAdapters::MysqlTest < ActiveSupport::TestCase
 
   private
     def claim_job(active_job)
-      @adapter.claim(SolidQueue::ReadyExecution.where(job_id: active_job.provider_job_id), @process.id, 1).first
+      @adapter.claim(active_job.queue_name, @process.id, 1).sole
     end
 
     def queries_during
