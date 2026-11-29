@@ -24,8 +24,6 @@ module SolidQueue
         self.class.database_adapter.unblock_next(self)
       end
 
-      # The unblock that works on every database, a statement at a time.
-      # DatabaseAdapters::Base#unblock_next runs it.
       def unblock_next_blocked_job_in_steps
         if release_concurrency_lock
           release_next_blocked_job

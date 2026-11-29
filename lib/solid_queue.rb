@@ -51,8 +51,7 @@ module SolidQueue
   mattr_accessor :dispatch_cursors, default: false
   mattr_accessor :dispatch_cursors_full_pass_interval, default: 10.seconds
 
-  # An adapter to run Solid Queue's operations instead of the one chosen for
-  # the database, such as a subclass of DatabaseAdapters::Base
+  # Replaces the adapter picked for the database
   mattr_accessor :database_adapter
 
   mattr_reader :time_zone
