@@ -8,7 +8,6 @@ module SolidQueue
     module ReadyOnInsert
       extend ActiveSupport::Concern
 
-      # Raised by an adapter that discarded the job instead of inserting it
       class Discarded < StandardError; end
 
       class_methods do

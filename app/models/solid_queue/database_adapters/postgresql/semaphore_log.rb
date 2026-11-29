@@ -66,10 +66,8 @@ module SolidQueue
           end
         end
 
-        # Deletes the rows no lookup reads any more: those a newer row of their
-        # key replaced, and those that have expired. Each batch starts after
-        # the last one; the first still reads through what earlier runs deleted
-        # until vacuum removes it.
+        # Deletes the rows that newer ones replaced or that expired. Each batch
+        # starts where the last one ended.
         def expire_semaphores(batch_size)
           Semaphore.with_connection do |connection|
             from, now = 0, Time.current
@@ -112,8 +110,7 @@ module SolidQueue
             end
           end
 
-          # with_slots_locked locks the key, after the job's batch, in a statement
-          # of its own already.
+          # with_slots_locked has locked the key already
           def lock_semaphore_first(connection, job)
           end
 

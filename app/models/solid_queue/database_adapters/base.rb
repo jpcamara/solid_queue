@@ -39,15 +39,12 @@ module SolidQueue
         (keys - semaphores.keys) | semaphores.select { |_key, value| value > 0 }.keys
       end
 
-      # Locks the concurrency key until the transaction ends, so callers on it
-      # take turns.
+      # Until the transaction ends, so callers on the key take turns
       def lock_concurrency_key(key)
         Semaphore.lock.find_by(key: key)
       end
 
-      # Whether the concurrency key has no slot free and at least count jobs
-      # blocked on it. Both are read in one statement, without locking, so
-      # they come from the same moment.
+      # Read in one statement, without locking, so both come from one moment
       def full_with_blocked?(key, count)
         full = Semaphore.where(key: key, value: ..0)
         if count.positive?
@@ -57,8 +54,7 @@ module SolidQueue
         full.exists?
       end
 
-      # Run by the dispatcher's concurrency maintenance: deletes the
-      # semaphores that have expired, batch_size at a time.
+      # Run by the dispatcher's concurrency maintenance
       def expire_semaphores(batch_size)
         Semaphore.expired.in_batches(of: batch_size, &:delete_all)
       end

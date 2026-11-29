@@ -81,7 +81,7 @@ module SolidQueue
         def create_from_active_job(active_job)
           attributes = attributes_from_active_job(active_job)
           if active_job.concurrency_max_blocked && (job = new(**attributes)).discardable_on_enqueue?
-            # Counted into its batch, as a job discarded after its insert is
+            # As a job discarded after its insert is
             BatchExecution.count_into_batches([ job ])
             job
           else
@@ -94,10 +94,8 @@ module SolidQueue
           raise enqueue_error
         end
 
-        # The jobs to insert, leaving out those discarded before their insert,
-        # which are counted into their batches unless one of the same Active
-        # Job is inserted. Nothing's inserted until they're all checked, so
-        # jobs of one class on one key are checked once.
+        # Leaves out those discarded before their insert, counting them into their
+        # batches unless one of the same Active Job is inserted
         def without_discarded_on_enqueue(active_jobs)
           checked = {}
           discarded = active_jobs.select(&:concurrency_max_blocked).filter_map do |active_job|
