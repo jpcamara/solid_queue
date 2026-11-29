@@ -2,8 +2,6 @@
 
 require "rails/generators/active_record"
 
-# Copies the migration that adds the indexes claim cursors seek in, for
-# SolidQueue.claim_cursors on PostgreSQL
 class SolidQueue::ClaimCursorsGenerator < Rails::Generators::Base
   include ActiveRecord::Generators::Migration
 

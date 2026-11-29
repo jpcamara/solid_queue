@@ -1,6 +1,4 @@
-# The indexes SolidQueue.claim_cursors seeks in on PostgreSQL: a seek past a
-# queue's (priority, id) position, with every queue or one, and a floored
-# pass's window of a queue by id. Built concurrently, so claims carry on.
+# For SolidQueue.claim_cursors on PostgreSQL. Built concurrently.
 class AddClaimCursorIndexesToSolidQueue < ActiveRecord::Migration[7.1]
   disable_ddl_transaction!
 

@@ -26,16 +26,13 @@ module SolidQueue
             run_claim(connection, "WITH candidates AS (#{candidates}), #{claim_sql}", [ process_id ]).map { |row| claim_from(row) }
           end
 
-          # Runs a claim statement and returns its rows
           def run_claim(connection, sql, binds)
-            # As the statements it replaces would
+            # select_all doesn't clear the query cache, as a write would
             ActiveRecord::Base.clear_query_caches_for_current_thread if connection.pool.dirties_query_cache
 
-            # Prepared, which Active Record only does for a string when told it can
             connection.select_all(sql, "SolidQueue::ReadyExecution Claim", binds, preparable: true).to_a
           end
 
-          # The claim in a row of the statement, with its job loaded
           def claim_from(row)
             claim = ClaimedExecution.instantiate("id" => row.delete("claimed_id"), "job_id" => row["id"],
               "process_id" => row.delete("claimed_process_id"), "created_at" => row.delete("claimed_created_at"))
@@ -43,7 +40,6 @@ module SolidQueue
             claim
           end
 
-          # As Base, only when there was something to claim
           def instrument_claim(process_id, claimed)
             if claimed.any?
               job_ids = claimed.map(&:job_id)

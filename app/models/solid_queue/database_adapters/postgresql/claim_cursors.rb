@@ -3,46 +3,25 @@
 module SolidQueue
   module DatabaseAdapters
     class Postgresql
-      # Claims along a cursor, with SolidQueue.claim_cursors set: for each
-      # queue, the process remembers the (priority, id) position of the last
-      # ready execution it claimed, and seeks past it in the index instead of
-      # reading from the start. Claimed and deleted ready executions leave dead
-      # index entries at the start, which vacuum can't remove while an older
-      # transaction is open, on the primary or, with hot_standby_feedback, on a
-      # replica, and a claim from the start reads through all of them.
+      # Each process remembers, per queue, the (priority, id) of the last
+      # ready execution it claimed and seeks past it, instead of reading
+      # through the dead index entries claims leave at the start while vacuum
+      # is held back.
       #
-      # A position isn't a lower bound for work: a claim below it can roll
-      # back, a row can get a lower id but commit after the position passed
-      # it, and a seek that skips rows locked by others can come back empty
-      # while they're still there. Discovery passes that don't use the
-      # position find those:
+      # Rows can still appear below the position: a claim that rolled back, a
+      # late commit, a row skipped while locked. Two passes find them:
+      # * floored, every claim_cursors_discovery_interval: picks from a window
+      #   above the floor (the highest id seen before the last full pass) and
+      #   claims the picks by id;
+      # * full, every claim_cursors_full_discovery_interval, jittered: a claim
+      #   from the start, the only pass that reaches below the floor.
       #
-      # * A floored pass, every claim_cursors_discovery_interval (1 second):
-      #   it reads up to FLOORED_WINDOW ready executions above the floor, in id
-      #   order, picks in (priority, id) order in memory, and claims the picks
-      #   by id, with no ORDER BY, so no plan walks the index from its start.
-      #   The floor is the highest id the process had seen before its last
-      #   full pass, which every row allocated since is above. Then it seeks
-      #   above the position for the rest of the limit.
-      # * A full pass, every claim_cursors_full_discovery_interval (10
-      #   seconds, jittered earlier so processes started together don't run it
-      #   at once): a claim from the start, as without cursors. The only pass
-      #   that reaches rows below the floor, so the only one that moves the
-      #   position anywhere.
-      #
-      # Within a priority, claims follow the order executions became ready
-      # (id) instead of the order jobs were enqueued (job_id). The indexes the
-      # solid_queue:claim_cursors generator's migration adds serve the seeks.
-      # Each claim is the one statement Claiming runs, with other candidates.
+      # Within a priority, claims follow id rather than job_id.
       module ClaimCursors
         FLOORED_WINDOW = 500
 
-        # A queue's position, floor and discovery deadlines, kept by the
-        # process for each queue key.
         class Cursors
-          # Deadlines land up to this fraction before the interval, so
-          # processes started together don't run their full passes at once,
-          # and the interval stays the longest a row waits for one
+          # Jittered earlier, so processes started together spread out
           FULL_DISCOVERY_JITTER = 0.25
 
           def initialize(clock: -> { ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) })
@@ -55,11 +34,8 @@ module SolidQueue
             @next_full_discovery_at = {}
           end
 
-          # The highest ready execution id the process has seen on any queue.
-          # Ids are allocated in increasing order, so rows allocated later
-          # are above it; anything that breaks that (sequence caching,
-          # setval) only delays a row until the next full pass, like a late
-          # commit.
+          # Ids are allocated in increasing order; a row that breaks that only
+          # waits for the next full pass
           def observe(id)
             @mutex.synchronize do
               @observed_max_id = id if id && (@observed_max_id.nil? || id > @observed_max_id)
@@ -106,10 +82,8 @@ module SolidQueue
             end
           end
 
-          # A floored pass sees only the part of the index above its floor, so
-          # it may set a missing position but never move one: rows its floor
-          # hid would end up below the position, out of reach of everything
-          # but the next full pass.
+          # A floored pass may set a missing position but never move one, or
+          # rows below its floor would fall behind the position
           def seed(key, position)
             @mutex.synchronize do
               @positions[key] = position.dup if @positions[key].nil?
@@ -167,9 +141,8 @@ module SolidQueue
         end
 
         class << self
-          # Positions, floors and deadlines are positions in one table's id
-          # space, so there's a set per connection pool, which stands for the
-          # database. Forked processes start their own.
+          # Ids belong to one table, so there's a set per connection pool. Forked
+          # processes start their own.
           def for(pool)
             registry.compute_if_absent(pool) { Cursors.new }
           end
@@ -203,7 +176,6 @@ module SolidQueue
           end
         end
 
-        # The cursors of the database ready executions are in
         def claim_cursors
           ClaimCursors.for(ReadyExecution.connection_pool)
         end
@@ -220,8 +192,7 @@ module SolidQueue
             end
           end
 
-          # A claim from the start, in (priority, id) order. Its floor is the
-          # highest id seen before it, so every row that arrives after is above.
+          # Its floor is the highest id seen before it
           def claim_discovering(connection, key, queue_relation, process_id, limit)
             floor = claim_cursors.observed_max_id
             claimed, positions = claim_positioned(connection, queue_relation.order(:priority, :id).limit(limit), process_id)
@@ -232,17 +203,10 @@ module SolidQueue
             claimed
           end
 
-          # The window is read, not claimed: the floor follows what's claimed
-          # only, or it would rise over rows that were merely outside the pick,
-          # leaving them for the full pass. One transaction for both claims, so
-          # a failure in the seek doesn't leave the picks claimed by no one.
-          #
-          # When the window had more of the region below the position than the
-          # limit, the next floored pass is due at once, or those rows would
-          # wait behind lower-priority work above it. Otherwise it's due an
-          # interval later, even if the window was full: the window slides only
-          # as the rows in it are claimed, so passing again right away wouldn't
-          # reach rows beyond it any sooner.
+          # One transaction for both claims, so a failed seek doesn't strand the
+          # picks. The next floored pass is due at once only when the window had
+          # more than the limit below the position; a full window alone wouldn't
+          # reach further sooner.
           def claim_discovering_above(connection, key, floor, position, queue_relation, process_id, limit)
             drained = seed = nil
 
@@ -268,8 +232,7 @@ module SolidQueue
             claimed
           end
 
-          # One seek in the index across every priority. An empty seek keeps
-          # the position: new rows get higher ids, so the next one finds them.
+          # An empty seek keeps the position: new rows get higher ids
           def claim_along_cursor(connection, key, position, queue_relation, process_id, limit)
             relation = queue_relation.where("(priority, id) > (CAST($2 AS integer), CAST($3 AS bigint))").order(:priority, :id).limit(limit)
             claimed, positions = claim_positioned(connection, relation, process_id, position)
@@ -282,9 +245,8 @@ module SolidQueue
             claimed
           end
 
-          # Claims the relation's ready executions in one statement, as Claiming
-          # does, binding values after the process id as $2 and on. Returns the
-          # claims, in (priority, id) order, and their positions.
+          # Values bind from $2. Returns the claims in (priority, id) order and their
+          # positions.
           def claim_positioned(connection, relation, process_id, values = [])
             candidates = relation.non_blocking_lock.select(:id, :job_id, :priority).to_sql
             rows = run_claim(connection, "WITH candidates AS (#{candidates}), #{positioned_claim_sql}", [ process_id, *values ])
