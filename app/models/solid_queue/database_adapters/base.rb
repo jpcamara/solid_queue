@@ -23,21 +23,18 @@ module SolidQueue
         job.unblock_next_blocked_job_in_steps
       end
 
-      # Makes the jobs ready, running the given block, which does it in the
-      # ready executions table. The models call it for one job or for many.
+      # The block makes them ready in the ready executions table
       def make_ready(jobs)
         yield
       end
 
-      # Schedules the jobs, running the given block, which does it in the
-      # scheduled executions table. Returns what the block returns.
+      # The block schedules them in the scheduled executions table
       def schedule(jobs)
         yield
       end
 
-      # Makes up to batch_size scheduled jobs that are due ready, running the
-      # given block, which takes them from the scheduled executions table.
-      # Returns how many were dispatched.
+      # The block dispatches them from the scheduled executions table and
+      # returns how many
       def dispatch_scheduled(batch_size)
         yield
       end

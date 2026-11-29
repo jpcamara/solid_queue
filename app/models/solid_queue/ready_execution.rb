@@ -11,9 +11,7 @@ module SolidQueue
         database_adapter.claim(queue_list, process_id, limit)
       end
 
-      # Yields each queue's relation from queue_list, in order, with how many
-      # are left to claim of limit, given what the block returned for the
-      # queues before, and returns all it returned.
+      # Yields each queue's relation with how many are left to claim
       def claim_from_each_queue(queue_list, limit)
         QueueSelector.new(queue_list, self).scoped_relations.flat_map do |queue_relation|
           next [] if limit <= 0
