@@ -4,16 +4,9 @@ module SolidQueue
   module DatabaseAdapters
     class Postgresql
       module Releasing
-        # Releases in one statement: the job takes a slot as Semaphore.wait
-        # does, and if it got one, the statement records it in the job's
-        # arguments, makes the job ready and deletes the blocked execution.
-        # That's instead of locking the semaphore, updating it, updating the
-        # job, loading it again, inserting the ready execution and deleting the
-        # blocked one. It runs in the transaction the release always used.
-        #
-        # It's for jobs whose class loads, with nothing to save, whose
-        # arguments the statement can add the slot to, as on enqueue, on a
-        # connection that allows writes. Others are released as in Base.
+        # Takes a slot as Semaphore.wait does and, if it got one, makes the job
+        # ready in the same statement. Only for jobs whose class loads, with
+        # nothing to save, on a connection that allows writes.
         def release(blocked_execution)
           return super unless releasable_in_one_statement?(blocked_execution)
 
@@ -37,16 +30,13 @@ module SolidQueue
               BlockedExecution.with_connection { |connection| !connection.preventing_writes? }
           end
 
-          # The statement adds the slot's entry after the serialized arguments'
-          # last key, where recording it would, so they need one, mustn't have
-          # the entry already, and must end with the object's closing brace.
+          # The slot's entry goes after the arguments' last key
           def slot_addable_to_stored_arguments?(job)
             job.arguments.is_a?(Hash) && job.arguments.any? && !job.arguments.key?(Job::ConcurrencyControls::CONCURRENCY_LOCK_KEY) &&
               job.arguments_before_type_cast.to_s.end_with?("}")
           end
 
-          # Returns the id of the semaphore the job got its slot from, or nil if
-          # it got none and is left blocked.
+          # Returns the semaphore's id, or nil if the job stays blocked
           def release_in_one_statement(blocked_execution)
             BlockedExecution.with_connection do |connection|
               binds = []
@@ -60,10 +50,9 @@ module SolidQueue
               released_job, id = bind.(job.id, Job, :id), bind.(blocked_execution.id, BlockedExecution, :id)
               lock = "',#{connection.quote_string(Job::ConcurrencyControls::CONCURRENCY_LOCK_KEY.to_json)}:{\"semaphore_id\":' || semaphore.id || ',\"limit\":' || #{limit} || '}}'"
 
-              # As the statements it replaces would
+              # select_all doesn't clear the query cache, as a write would
               ActiveRecord::Base.clear_query_caches_for_current_thread if connection.pool.dirties_query_cache
 
-              # Prepared, which Active Record only does for a string when told it can
               with_slots_locked(connection, [ job.concurrency_key ]) { connection.select_all(<<~SQL.squish, "#{BlockedExecution.name} Release", binds, preparable: true).rows.dig(0, 0) }
                 WITH semaphore AS (
                   #{take_slot_sql(key:, limit:, expires_at:, now:)}

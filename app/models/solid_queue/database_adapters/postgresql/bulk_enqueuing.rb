@@ -27,8 +27,7 @@ module SolidQueue
         def enqueue_all(active_jobs)
           return super unless active_jobs.any?(&:concurrency_limited?)
 
-          # The jobs are serialized before any slot is taken, so a job that
-          # can't be fails the set before it takes one.
+          # Serialized first, so a job that can't be fails before taking a slot
           job_rows = active_jobs.map { |active_job| Job.attributes_from_active_job(active_job) }
           if slots = take_slots_on_enqueue(active_jobs, job_rows)
             discarded, job_rows = job_rows.partition { |attributes| slots[attributes[:active_job_id]] == false }
@@ -44,8 +43,6 @@ module SolidQueue
           jobs = Job.create_all_from_rows(job_rows)
           return Job.prepare_all_for_execution(jobs) unless slots
 
-          # As Job.prepare_all_for_execution, dispatching those given a slot,
-          # or none, without taking one again
           Job.batch_all(jobs)
           due, not_yet_due = jobs.partition(&:due?)
           dispatch_all_with_slots(due, slots) + Job.schedule_all(not_yet_due)
@@ -99,7 +96,7 @@ module SolidQueue
                   elsif !blocked.key?(key)
                     nil
                   elsif max_blocked.nil? || blocked[key] < max_blocked
-                    # As block does, counting the jobs of the set blocked ahead of it
+                    # Counting the set's jobs blocked ahead of it
                     blocked[key] += 1
                     nil
                   else

@@ -21,8 +21,7 @@ module SolidQueue
         super batched if batched.any?
       end
 
-      # Counts the jobs into their batches, without tracking them, as for jobs
-      # discarded on enqueue. Raises if a batch has finished.
+      # Raises if a batch has finished
       def count_into_batches(jobs)
         jobs.select(&:batched?).group_by(&:batch_id).each do |batch_id, jobs_in_batch|
           unless attempt_to_update_total_jobs(batch_id, jobs_in_batch)
