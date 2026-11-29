@@ -16,51 +16,71 @@ module SolidQueue
         # transaction, as workers finish them. Callbacks on the job's update
         # don't run for it. Others finish as in Base.
         def finish(claimed_execution)
-          job = claimed_execution.job
-          return super unless SolidQueue.preserve_finished_jobs? && !job.batched? && !job.has_changes_to_save?
+          return super unless finishable_in_one_statement?([ claimed_execution ])
 
-          now = Time.current
-          updated = ClaimedExecution.with_connection do |connection|
-            return super unless finishable_on_connection?(connection)
+          finish_in_one_statement([ claimed_execution ]).any?
+        end
 
-            with_statement_autocommit(connection, eligible: true) do |autocommit|
-              if autocommit
-                delete_claim_and_finish_job(connection, claimed_execution, now)
-              else
-                ClaimedExecution.transaction { delete_claim_and_finish_job(connection, claimed_execution, now) }
-              end
-            end
-          end
-          finalized = updated > 0
+        # Finishes them all in one statement, when each could be finished in
+        # one on its own. Otherwise, as in Base.
+        def finish_all(claimed_executions)
+          return super unless finishable_in_one_statement?(claimed_executions)
 
-          if finalized
-            attributes = [ "finished_at", *("updated_at" if Job.record_timestamps) ]
-            attributes.each { |attribute| job[attribute] = now }
-            job.clear_attribute_changes(attributes)
-          end
-
-          finalized
+          finish_in_one_statement(claimed_executions)
         end
 
         private
-          def delete_claim_and_finish_job(connection, claimed_execution, now)
+          def finishable_in_one_statement?(claimed_executions)
+            SolidQueue.preserve_finished_jobs? &&
+              claimed_executions.none? { |claimed_execution| claimed_execution.job.batched? || claimed_execution.job.has_changes_to_save? } &&
+              ClaimedExecution.with_connection { |connection| finishable_on_connection?(connection) }
+          end
+
+          # Returns the claimed executions it finished
+          def finish_in_one_statement(claimed_executions)
+            now = Time.current
+            finished_job_ids = ClaimedExecution.with_connection do |connection|
+              with_statement_autocommit(connection, eligible: true) do |autocommit|
+                if autocommit
+                  delete_claims_and_finish_jobs(connection, claimed_executions, now)
+                else
+                  ClaimedExecution.transaction { delete_claims_and_finish_jobs(connection, claimed_executions, now) }
+                end
+              end
+            end.to_set
+
+            attributes = [ "finished_at", *("updated_at" if Job.record_timestamps) ]
+            claimed_executions.select { |claimed_execution| finished_job_ids.include?(claimed_execution.job_id) }.each do |claimed_execution|
+              attributes.each { |attribute| claimed_execution.job[attribute] = now }
+              claimed_execution.job.clear_attribute_changes(attributes)
+            end
+          end
+
+          # Returns the ids of the jobs it finished
+          def delete_claims_and_finish_jobs(connection, claimed_executions, now)
             # As the UPDATE and DELETE it replaces would
             ActiveRecord::Base.clear_query_caches_for_current_thread if connection.pool.dirties_query_cache
 
+            # One claim has its own statement, as before there were groups
+            sql, ids = if claimed_executions.one?
+              [ finish_sql("id = $1", Job.record_timestamps), claimed_executions.first.id ]
+            else
+              [ finish_sql("id = ANY(CAST($1 AS bigint[]))", Job.record_timestamps), "{#{claimed_executions.map(&:id).join(",")}}" ]
+            end
+
             # Prepared, which Active Record only does for a string when told it can
-            connection.select_all(finish_sql(Job.record_timestamps),
-              "SolidQueue::ClaimedExecution Finish", [ claimed_execution.id, now ], preparable: true).length
+            connection.select_all(sql, "SolidQueue::ClaimedExecution Finish", [ ids, now ], preparable: true).rows.map { |(id)| id.to_i }
           end
 
-          # $1 is the claim's id and $2 the time the job finished, which is
-          # also when it was updated, unless the job doesn't record timestamps.
-          def finish_sql(with_timestamps)
-            (@finish_sql ||= {})[with_timestamps] ||= begin
+          # $1 is the claims' ids and $2 the time the jobs finished, which is
+          # also when they were updated, unless jobs don't record timestamps.
+          def finish_sql(claims_condition, with_timestamps)
+            (@finish_sql ||= {})[[ claims_condition, with_timestamps ]] ||= begin
               claims, jobs = ClaimedExecution.quoted_table_name, Job.quoted_table_name
               set = with_timestamps ? "finished_at = $2, updated_at = $2" : "finished_at = $2"
 
               <<~SQL.squish.freeze
-                WITH claim AS (DELETE FROM #{claims} WHERE id = $1 RETURNING job_id)
+                WITH claim AS (DELETE FROM #{claims} WHERE #{claims_condition} RETURNING job_id)
                 UPDATE #{jobs} SET #{set}
                 FROM claim WHERE #{jobs}.id = claim.job_id
                 RETURNING #{jobs}.id
@@ -69,8 +89,9 @@ module SolidQueue
           end
 
           # A connection that allows writes, with no transaction open, whose
-          # rollback would leave the job in memory finished. Active Record takes
-          # a statement starting with WITH for a read, and wouldn't stop it.
+          # rollback would leave the jobs in memory finished. Active Record
+          # takes a statement starting with WITH for a read, and wouldn't stop
+          # it.
           def finishable_on_connection?(connection)
             !connection.preventing_writes? && !connection.transaction_open?
           end

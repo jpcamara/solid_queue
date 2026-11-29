@@ -188,6 +188,30 @@ class SolidQueue::ClaimedExecutionFinishInOneStatementTest < ActiveSupport::Test
     end
   end
 
+  test "a group is finished in one statement, leaving any claim gone meanwhile" do
+    claimed = 3.times.map { |i| claim(AddToBufferJob.perform_later(i)) }
+    gone = claimed.second
+    elsewhere { SolidQueue::ClaimedExecution.where(id: gone.id).delete_all }
+
+    statements = capturing_statements { SolidQueue::Record.database_adapter.finish_all(claimed) }
+
+    assert_empty SolidQueue::ClaimedExecution.where(id: claimed.map(&:id))
+    assert_equal [ claimed.first.job_id, claimed.third.job_id ].sort, SolidQueue::Job.finished.pluck(:id).sort
+    assert [ claimed.first, claimed.third ].all? { |claimed_execution| claimed_execution.job.finished? && !claimed_execution.job.changed? }
+    assert_not gone.job.finished?
+    assert_equal [ "BEGIN", "WITH", "COMMIT" ], verbs(statements), statements if postgresql?
+  end
+
+  test "a group with a batched job is finished as in Base" do
+    claimed = [ claim(AddToBufferJob.perform_later(1)) ]
+    SolidQueue::Batch.enqueue { AddToBufferJob.perform_later(2) }
+    claimed << claim_job(SolidQueue::Job.last)
+
+    assert_no_one_statement_finish { SolidQueue::Record.database_adapter.finish_all(claimed) }
+    assert_equal claimed.map(&:job_id).sort, SolidQueue::Job.finished.pluck(:id).sort
+    assert_empty SolidQueue::ClaimedExecution.all
+  end
+
   private
     def claim(active_job)
       claim_job(SolidQueue::Job.find_by!(active_job_id: active_job.job_id))
