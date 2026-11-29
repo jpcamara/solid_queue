@@ -70,9 +70,8 @@ module SolidQueue
               limited.group_by { |_, attributes| attributes[:concurrency_key] }.values.all? { |pairs| pairs.map { |job, _| [ job.class.concurrency_limit, job.class.concurrency_duration ] }.uniq.one? }
           end
 
-          # Single enqueues and stock dispatch count a job into its batch before
-          # taking its slot, so the set locks its batches first too. Takes jobs
-          # or Active Jobs.
+          # Single enqueues lock a job's batch before its semaphore, so this does too.
+          # Takes jobs or Active Jobs.
           def lock_batches(connection, jobs)
             batch_ids = Batch.migrated? ? jobs.filter_map(&:batch_id).uniq.sort : []
             return if batch_ids.empty?

@@ -3,23 +3,17 @@
 module SolidQueue
   module DatabaseAdapters
     class Postgresql
-      # The parts of the statements in Enqueuing, BulkEnqueuing, Releasing and
-      # Unblocking that take and give back concurrency slots, on a row per key
-      # in the semaphores table. An adapter that keeps semaphores elsewhere
-      # overrides them. Arguments are SQL: binds, or expressions.
+      # The SQL that takes and gives back slots, on a row per key in the
+      # semaphores table. Arguments are SQL binds or expressions.
       module Semaphores
         private
-          # Runs the block, which takes or gives back slots of the keys' semaphores
-          # in its statement. The rows that statement locks are all it needs, and
-          # it locks the batches of the jobs given first, as it takes a slot only
-          # once the job is counted into its batch.
+          # The block's statement locks the rows it needs; the jobs' batches are
+          # locked first, as other enqueues lock them
           def with_slots_locked(connection, keys, batches_of: [])
             yield
           end
 
-          # A query that takes a slot of the key's semaphore, as Semaphore.wait
-          # does, when condition holds. It returns the semaphore's id if it got
-          # one, and no row if not.
+          # Takes a slot as Semaphore.wait does, returning the semaphore's id, or no row
           def take_slot_sql(key:, limit:, expires_at:, now:, condition: nil)
             <<~SQL
               INSERT INTO #{Semaphore.quoted_table_name} (key, value, expires_at, created_at, updated_at)
@@ -31,15 +25,13 @@ module SolidQueue
             SQL
           end
 
-          # A query that locks the job's semaphore, returning a row if it's still
-          # the one of its key and isn't below zero.
+          # Returns a row if it's still its key's semaphore and isn't below zero
           def hold_semaphore_sql(semaphore_id:, key:, now:)
             "SELECT id FROM #{Semaphore.quoted_table_name} WHERE id = #{semaphore_id} AND key = #{key} AND value >= 0 FOR UPDATE"
           end
 
-          # A query that gives the job's slot back to its semaphore, or, when
-          # handed_over holds, keeps it taken for the job it's handed to, and
-          # returns the semaphore's id. No row if the semaphore is gone or full.
+          # Keeps the slot taken when handed_over holds. No row if the semaphore
+          # is gone or full.
           def give_back_slot_sql(semaphore_id:, key:, limit:, expires_at:, now:, handed_over:)
             <<~SQL
               UPDATE #{Semaphore.quoted_table_name} SET value = value + CASE WHEN #{handed_over} THEN 0 ELSE 1 END, expires_at = #{expires_at}
@@ -48,9 +40,8 @@ module SolidQueue
             SQL
           end
 
-          # Takes up to n slots for each key in wanted (key, n, limit and
-          # expires_at, by key in order), creating the semaphores that don't
-          # exist yet. Returns the semaphore's id and how many it gave, by key.
+          # wanted is [key, n, limit, expires_at] by key, in order. Returns each
+          # semaphore's id and the slots it gave, by key.
           def take_slots_for_all(connection, wanted, now)
             created = create_semaphores(connection, wanted.map { |w| { key: w[:key], value: w[:limit] - [ w[:n], w[:limit] ].min, expires_at: w[:expires_at] } }, now)
             existing = wanted.reject { |w| created.key?(w[:key]) }
@@ -61,9 +52,8 @@ module SolidQueue
             end
           end
 
-          # Inserts the semaphores that don't exist yet, and locks the ones that
-          # do: the update's condition is never met, but the row is still locked.
-          # Returns the ids of those inserted, by key.
+          # The update's condition is never met, but it still locks the rows that
+          # exist. Returns the ids inserted, by key.
           def create_semaphores(connection, rows, now)
             connection.exec_query(<<~SQL.squish, "#{Semaphore.name} Create All", [ json_bind(rows), time_bind(now) ]).rows.to_h { |id, key| [ key, id ] }
               INSERT INTO #{Semaphore.quoted_table_name} (key, value, expires_at, created_at, updated_at)
@@ -73,8 +63,7 @@ module SolidQueue
             SQL
           end
 
-          # Takes up to n slots from each existing, and now locked, semaphore.
-          # Returns its id and how many it gave, by key.
+          # Returns each semaphore's id and the slots it gave, by key
           def take_from_semaphores(connection, rows)
             connection.exec_query(<<~SQL.squish, "#{Semaphore.name} Take All", [ json_bind(rows) ]).rows.to_h { |id, key, count| [ key, [ id, count ] ] }
               WITH wanted AS (

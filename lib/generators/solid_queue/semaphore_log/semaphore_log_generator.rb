@@ -2,8 +2,6 @@
 
 require "rails/generators/active_record"
 
-# Copies the migration that creates the semaphore log, for
-# SolidQueue::DatabaseAdapters::PostgresqlWithSemaphoreLog
 class SolidQueue::SemaphoreLogGenerator < Rails::Generators::Base
   include ActiveRecord::Generators::Migration
 

@@ -105,11 +105,11 @@ module SolidQueue
 
             sql = "WITH #{ctes.join(", ")} SELECT #{returned.join(", ")} FROM job".squish
 
-            # As the INSERT it replaces would
+            # select_all doesn't clear the query cache, as a write would
             ActiveRecord::Base.clear_query_caches_for_current_thread if connection.pool.dirties_query_cache
 
             with_slots_locked(connection, job.concurrency_limited? ? [ job.concurrency_key ] : [], batches_of: [ job ]) do
-              # Not when locking the key ran a statement in the transaction first
+              # Not once locking the key has run a statement in the transaction
               eligible = job.saving_in_own_transaction? && connection.open_transactions == 1 &&
                 !connection.current_transaction.materialized? && !connection.current_transaction.isolation_level &&
                 nothing_written_after_insert?(job)
