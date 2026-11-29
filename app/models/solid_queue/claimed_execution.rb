@@ -102,9 +102,8 @@ module SolidQueue
       finalize { job.failed_with(error) }
     end
 
-    # Runs the block and deletes the claim, in a transaction holding the
-    # claim's lock, unless the claim is already gone. Returns whether it was
-    # there.
+    # Runs the block and deletes the claim in one transaction holding its lock,
+    # unless the claim is already gone. Returns whether it was there.
     def finalize_claim
       unless_already_finalized do
         yield
@@ -137,7 +136,7 @@ module SolidQueue
       def finished
         finalized = self.class.database_adapter.finish(self)
 
-        # As in finalize
+        # Outside the finish transaction, as in finalize
         job.unblock_next_blocked_job if finalized
       end
 
