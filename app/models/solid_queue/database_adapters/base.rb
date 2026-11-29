@@ -3,16 +3,12 @@
 module SolidQueue
   module DatabaseAdapters
     class Base
-      # Inserts the row of a job being created with the INSERT Active Record
-      # built for it, given as the block, and returns what that returns. Its
-      # callbacks then make the job ready, blocked or scheduled.
+      # Runs the INSERT Active Record built, given as the block
       def insert_job(job, *)
         yield
       end
 
-      # Inserts the jobs of a perform_all_later and makes each ready, blocked
-      # or scheduled, in the transaction it's called in. Returns the jobs
-      # enqueued.
+      # Returns the jobs enqueued
       def enqueue_all(active_jobs)
         Job.create_all_and_prepare_for_execution(active_jobs)
       end
