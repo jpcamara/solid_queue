@@ -24,7 +24,7 @@ module SolidQueue
     end
 
     class << self
-      # with_jobs loads each claim's job in the query that loads the claims
+      # with_jobs loads the claims' jobs in the same query
       def claiming(job_ids, process_id, with_jobs: false, &block)
         job_data = Array(job_ids).collect { |job_id| { job_id: job_id, process_id: process_id } }
 
@@ -115,8 +115,7 @@ module SolidQueue
       end
     end
 
-    # As finalize_claim, without reading the claim first: deleting it tells
-    # whether it was there, and locks it as the read did.
+    # As finalize_claim, deleting the claim instead of reading it first
     def finalize_claim_by_deleting
       transaction do
         next false unless self.class.unscoped.where(id: id).delete_all == 1
