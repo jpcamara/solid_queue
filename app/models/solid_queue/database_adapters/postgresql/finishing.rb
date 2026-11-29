@@ -53,7 +53,7 @@ module SolidQueue
                 [ finish_sql("id = ANY(CAST($1 AS bigint[]))", Job.record_timestamps), "{#{claimed_executions.map(&:id).join(",")}}" ]
               end
 
-                            connection.select_all(sql, "SolidQueue::ClaimedExecution Finish", [ ids, now ], preparable: true).rows.map { |(id)| id.to_i }
+              connection.select_all(sql, "SolidQueue::ClaimedExecution Finish", [ ids, now ], preparable: true).rows.map { |(id)| id.to_i }
             end
           end
 
