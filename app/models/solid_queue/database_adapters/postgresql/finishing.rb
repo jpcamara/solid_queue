@@ -14,8 +14,7 @@ module SolidQueue
           finish_in_one_statement([ claimed_execution ]).any?
         end
 
-        # Finishes them all in one statement, when each could be finished in
-        # one on its own. Otherwise, as in Base.
+        # In one statement, when each could be finished in one alone
         def finish_all(claimed_executions)
           return super unless finishable_in_one_statement?(claimed_executions)
 
@@ -47,20 +46,18 @@ module SolidQueue
               # select_all doesn't clear the query cache, as a write would
               ActiveRecord::Base.clear_query_caches_for_current_thread if connection.pool.dirties_query_cache
 
-              # One claim has its own statement, as before there were groups
+              # A single claim keeps its own prepared statement
               sql, ids = if claimed_executions.one?
                 [ finish_sql("id = $1", Job.record_timestamps), claimed_executions.first.id ]
               else
                 [ finish_sql("id = ANY(CAST($1 AS bigint[]))", Job.record_timestamps), "{#{claimed_executions.map(&:id).join(",")}}" ]
               end
 
-              # Prepared, which Active Record only does for a string when told it can
-              connection.select_all(sql, "SolidQueue::ClaimedExecution Finish", [ ids, now ], preparable: true).rows.map { |(id)| id.to_i }
+                            connection.select_all(sql, "SolidQueue::ClaimedExecution Finish", [ ids, now ], preparable: true).rows.map { |(id)| id.to_i }
             end
           end
 
-          # $1 is the claims' ids and $2 the time the jobs finished, which is
-          # also when they were updated, unless jobs don't record timestamps.
+          # $1 is the claim ids and $2 the finish time
           def finish_sql(claims_condition, with_timestamps)
             (@finish_sql ||= {})[[ claims_condition, with_timestamps ]] ||= begin
               claims, jobs = ClaimedExecution.quoted_table_name, Job.quoted_table_name
@@ -75,10 +72,8 @@ module SolidQueue
             end
           end
 
-          # A connection that allows writes, with no transaction open, whose
-          # rollback would leave the jobs in memory finished. Active Record
-          # takes a statement starting with WITH for a read, and wouldn't stop
-          # it.
+          # A rollback would leave the jobs finished in memory. Active Record
+          # takes a WITH statement for a read, so it wouldn't block the write.
           def finishable_on_connection?
             ClaimedExecution.with_connection do |connection|
               !connection.preventing_writes? && !connection.transaction_open?

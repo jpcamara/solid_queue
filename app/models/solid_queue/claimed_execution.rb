@@ -6,9 +6,7 @@ module SolidQueue
 
     scope :orphaned, -> { where.missing(:process) }
 
-    # A worker's SolidQueue::Finisher, which finishes the execution together
-    # with others once it has run successfully, unless its job is
-    # concurrency-limited. Otherwise, it's finished right away.
+    # Finishes successful executions in groups, except concurrency-limited ones
     attr_accessor :finisher
 
     class Result < Struct.new(:success, :error)
@@ -93,8 +91,6 @@ module SolidQueue
       end
     end
 
-    # Marks the job finished and deletes the claim, then unblocks the next
-    # job if the job is concurrency-limited
     def finish
       finalizing { finished }
     end

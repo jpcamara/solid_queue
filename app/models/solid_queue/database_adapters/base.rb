@@ -14,7 +14,7 @@ module SolidQueue
         claimed_execution.finalize_claim { claimed_execution.job.finished! }
       end
 
-      # Finishes the claims as finish does each, all in one transaction
+      # Finishes each as finish does, in one transaction
       def finish_all(claimed_executions)
         ClaimedExecution.transaction { claimed_executions.each { |claimed_execution| finish(claimed_execution) } }
       end
