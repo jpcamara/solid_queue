@@ -142,14 +142,14 @@ module SolidQueue
         end
 
         def block
-          return BlockedExecution.create_or_find_by!(job: self) unless concurrency_max_blocked
+          return self.class.database_adapter.create_execution(BlockedExecution, self) unless concurrency_max_blocked
 
           transaction do
             # Lock the key to serialize concurrent enqueues racing to fill the cap.
             self.class.database_adapter.lock_concurrency_key(concurrency_key)
 
             if BlockedExecution.where(concurrency_key: concurrency_key).count < concurrency_max_blocked
-              BlockedExecution.create_or_find_by!(job: self)
+              self.class.database_adapter.create_execution(BlockedExecution, self)
             else
               destroy
             end
