@@ -8,9 +8,10 @@ module SolidQueue
         yield
       end
 
-      # Returns the jobs enqueued
+      # The block creates the jobs and makes each ready, scheduled or blocked.
+      # Returns the jobs enqueued.
       def enqueue_all(active_jobs)
-        Job.create_all_and_prepare_for_execution(active_jobs)
+        yield
       end
 
       # The block claims up to limit of the relation's ready executions.
