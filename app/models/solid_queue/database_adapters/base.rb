@@ -31,6 +31,40 @@ module SolidQueue
         yield
       end
 
+      # The block takes a slot for the job. Returns the id of the semaphore it
+      # came from, or nil if none was free.
+      def take_slot(job)
+        yield
+      end
+
+      # The block gives the job's slot back. Returns whether it did.
+      def give_back_slot(job)
+        yield
+      end
+
+      # The block returns the keys with a slot free, or no semaphore yet
+      def keys_with_free_slots(keys)
+        yield
+      end
+
+      # The block locks the key until the transaction ends, so callers on it
+      # take turns
+      def lock_concurrency_key(key)
+        yield
+      end
+
+      # The block returns whether the key has no slot free and count jobs
+      # blocked
+      def full_with_blocked?(key, count)
+        yield
+      end
+
+      # The block deletes the expired semaphores. Run by the dispatcher's
+      # concurrency maintenance.
+      def expire_semaphores(batch_size)
+        yield
+      end
+
       # The block makes them ready in the ready executions table
       def make_ready(jobs)
         yield

@@ -120,7 +120,8 @@ module SolidQueue
         # wait for it only to be discarded. A blocked job seen here hasn't
         # started, so it runs after this enqueue.
         def blocked_queue_full?
-          concurrency_limited? && concurrency_max_blocked.present? && !concurrency_on_conflict.discard? && full_with_blocked?
+          concurrency_limited? && concurrency_max_blocked.present? && !concurrency_on_conflict.discard? &&
+            self.class.database_adapter.full_with_blocked?(concurrency_key, concurrency_max_blocked) { full_with_blocked? }
         end
 
         # Read in one statement, without locking, so both come from one moment
@@ -145,7 +146,7 @@ module SolidQueue
           return BlockedExecution.create_or_find_by!(job: self) unless concurrency_max_blocked
 
           transaction do
-            Semaphore.lock.find_by(key: concurrency_key)
+            self.class.database_adapter.lock_concurrency_key(concurrency_key) { Semaphore.lock.find_by(key: concurrency_key) }
 
             if BlockedExecution.where(concurrency_key: concurrency_key).count < concurrency_max_blocked
               BlockedExecution.create_or_find_by!(job: self)
