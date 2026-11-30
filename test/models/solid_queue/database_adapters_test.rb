@@ -1,8 +1,8 @@
 require "test_helper"
 
 class SolidQueue::DatabaseAdaptersTest < ActiveSupport::TestCase
-  test "PostgreSQL gets its own adapter, other databases the base one" do
-    expected = if SolidQueue::Record.connection.adapter_name == "PostgreSQL"
+  test "PostgreSQL on Active Record 8 or later gets its own adapter, other databases the base one" do
+    expected = if SolidQueue::Record.connection.adapter_name == "PostgreSQL" && ActiveRecord.version >= Gem::Version.new("8.0")
       SolidQueue::DatabaseAdapters::Postgresql
     else
       SolidQueue::DatabaseAdapters::Base
