@@ -214,7 +214,7 @@ class SolidQueue::JobTest < ActiveSupport::TestCase
 
     # The semaphore expires and maintenance deletes it, freeing the slot while the blocked job is still waiting
     travel 1.day do
-      SolidQueue::Job.database_adapter.expire_semaphores(100)
+      SolidQueue::Semaphore.delete_expired(100)
 
       assert_ready do
         BoundedBlockedJob.perform_later(@result, name: "takes the free slot")

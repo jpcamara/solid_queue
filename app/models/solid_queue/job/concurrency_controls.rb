@@ -21,12 +21,10 @@ module SolidQueue
       end
 
       def unblock_next_blocked_job
-        self.class.database_adapter.unblock_next(self)
-      end
-
-      def unblock_next_blocked_job_in_steps
-        if release_concurrency_lock
-          release_next_blocked_job
+        self.class.database_adapter.unblock_next(self) do
+          if release_concurrency_lock
+            release_next_blocked_job
+          end
         end
       end
 
@@ -123,7 +121,17 @@ module SolidQueue
         # started, so it runs after this enqueue.
         def blocked_queue_full?
           concurrency_limited? && concurrency_max_blocked.present? && !concurrency_on_conflict.discard? &&
-            self.class.database_adapter.full_with_blocked?(concurrency_key, concurrency_max_blocked)
+            self.class.database_adapter.full_with_blocked?(concurrency_key, concurrency_max_blocked) { full_with_blocked? }
+        end
+
+        # Read in one statement, without locking, so both come from one moment
+        def full_with_blocked?
+          full = Semaphore.where(key: concurrency_key, value: ..0)
+          if concurrency_max_blocked.positive?
+            nth = BlockedExecution.where(concurrency_key: concurrency_key).offset(concurrency_max_blocked - 1).limit(1).select(1)
+            full = full.where(nth.arel.exists)
+          end
+          full.exists?
         end
 
         def handle_concurrency_conflict
@@ -138,7 +146,7 @@ module SolidQueue
           return BlockedExecution.create_or_find_by!(job: self) unless concurrency_max_blocked
 
           transaction do
-            self.class.database_adapter.lock_concurrency_key(concurrency_key)
+            self.class.database_adapter.lock_concurrency_key(concurrency_key) { Semaphore.lock.find_by(key: concurrency_key) }
 
             if BlockedExecution.where(concurrency_key: concurrency_key).count < concurrency_max_blocked
               BlockedExecution.create_or_find_by!(job: self)
