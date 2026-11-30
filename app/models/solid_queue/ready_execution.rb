@@ -8,7 +8,11 @@ module SolidQueue
 
     class << self
       def claim(queue_list, limit, process_id)
-        database_adapter.claim(queue_list, process_id, limit)
+        database_adapter.claim(queue_list, process_id, limit) do
+          claim_from_each_queue(queue_list, limit) do |queue_relation, remaining|
+            claim_in_transaction(queue_relation, process_id, remaining)
+          end
+        end
       end
 
       # Yields each queue's relation with how many are left to claim, and its

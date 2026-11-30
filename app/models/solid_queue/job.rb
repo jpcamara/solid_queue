@@ -33,7 +33,12 @@ module SolidQueue
           inserted = without_discarded_on_enqueue(active_jobs)
           next if inserted.empty?
 
-          database_adapter.enqueue_all(inserted).each do |enqueued_job|
+          enqueued_jobs = database_adapter.enqueue_all(inserted) do
+            jobs = create_all_from_active_jobs(inserted)
+            prepare_all_for_execution(jobs)
+          end
+
+          enqueued_jobs.each do |enqueued_job|
             active_jobs_by_job_id[enqueued_job.active_job_id].provider_job_id = enqueued_job.id
             active_jobs_by_job_id[enqueued_job.active_job_id].successfully_enqueued = true
           end
@@ -49,10 +54,6 @@ module SolidQueue
           active_job.provider_job_id = enqueued_job.id if enqueued_job.persisted?
           active_job.successfully_enqueued = enqueued_job.persisted?
         end
-      end
-
-      def create_all_and_prepare_for_execution(active_jobs)
-        prepare_all_for_execution(create_all_from_active_jobs(active_jobs))
       end
 
       def create_all_from_rows(job_rows)

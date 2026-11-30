@@ -179,7 +179,7 @@ class SolidQueue::JobDispatchLimitedTest < ActiveSupport::TestCase
       else
         SolidQueue::Semaphore.update_all(expires_at: 1.minute.ago)
       end
-      SolidQueue::Job.database_adapter.expire_semaphores(10)
+      SolidQueue::Semaphore.delete_expired(10)
     end
 
     def postgresql?

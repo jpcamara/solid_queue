@@ -7,11 +7,15 @@ module SolidQueue
 
     class << self
       def wait(job)
-        database_adapter.take_slot(job)
+        database_adapter.take_slot(job) { Proxy.new(job).wait }
       end
 
       def signal(job)
-        database_adapter.give_back_slot(job)
+        database_adapter.give_back_slot(job) { Proxy.new(job).signal }
+      end
+
+      def delete_expired(batch_size)
+        database_adapter.expire_semaphores(batch_size) { expired.in_batches(of: batch_size, &:delete_all) }
       end
 
       # Requires a unique index on key
