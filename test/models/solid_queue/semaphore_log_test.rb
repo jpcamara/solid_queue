@@ -147,7 +147,10 @@ class SolidQueue::SemaphoreLogTest < ActiveSupport::TestCase
     assert SolidQueue::Semaphore.signal(holder)
     assert_equal [ 0, 1 ], log(one_key_of("a")).map { |row| row["value"] }
 
-    blocked.blocked_execution.release_in_steps
+    # With changes to save, a job is released in steps
+    execution = blocked.blocked_execution
+    execution.job.priority = 1
+    execution.release
     assert blocked.reload.ready?
     assert_equal [ 0, 1, 0 ], log(one_key_of("a")).map { |row| row["value"] }
   end

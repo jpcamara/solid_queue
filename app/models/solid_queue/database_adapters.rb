@@ -1,9 +1,10 @@
 # frozen_string_literal: true
 
 module SolidQueue
-  # Enqueuing, claiming, finishing and releasing jobs, by database. Base
-  # works on every database; a database's adapter overrides what it does
-  # differently. An app or gem can set its own as SolidQueue.database_adapter.
+  # Enqueuing, claiming, finishing and releasing jobs, by database. Base runs
+  # the models' code, given as a block; a database's adapter overrides what
+  # it does differently. An app or gem can set its own as
+  # SolidQueue.database_adapter.
   module DatabaseAdapters
     class << self
       def for(connection)
@@ -17,6 +18,8 @@ module SolidQueue
       end
 
       private
+        # Active Record 7.1 lacks APIs the adapter's statements use. They're
+        # tested on Active Record 8 and later.
         def postgresql?(connection)
           defined?(ActiveRecord::ConnectionAdapters::PostgreSQLAdapter) &&
             connection.is_a?(ActiveRecord::ConnectionAdapters::PostgreSQLAdapter) &&
