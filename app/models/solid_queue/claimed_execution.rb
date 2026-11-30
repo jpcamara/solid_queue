@@ -99,7 +99,7 @@ module SolidQueue
     end
 
     def failed_with(error)
-      finalize { job.failed_with(error) }
+      unblock_next_job_if finalize_claim { job.failed_with(error) }
     end
 
     # Runs the block and deletes the claim in one transaction holding its lock,
@@ -134,19 +134,14 @@ module SolidQueue
       end
 
       def finished
-        finalized = self.class.database_adapter.finish(self)
-
-        # Outside the finish transaction, as in finalize
-        job.unblock_next_blocked_job if finalized
+        unblock_next_job_if self.class.database_adapter.finish(self)
       end
 
-      def finalize(&block)
-        finalized = finalize_claim(&block)
-
-        # Unblock the next job outside the finalize transaction so a failure while
-        # releasing the concurrency lock or dispatching the next job can't roll back
-        # a job that already finished or failed. Only the actor that owned and
-        # finalized the claim gets here, so the lock is released exactly once.
+      # Unblock the next job outside the finalize transaction so a failure while
+      # releasing the concurrency lock or dispatching the next job can't roll back
+      # a job that already finished or failed. Only the actor that owned and
+      # finalized the claim gets here, so the lock is released exactly once.
+      def unblock_next_job_if(finalized)
         job.unblock_next_blocked_job if finalized
       end
 
