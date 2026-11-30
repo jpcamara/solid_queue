@@ -191,7 +191,7 @@ class SolidQueue::ClaimedExecutionFinishInOneStatementTest < ActiveSupport::Test
     gone = claimed.second
     elsewhere { SolidQueue::ClaimedExecution.where(id: gone.id).delete_all }
 
-    statements = capturing_statements { SolidQueue::Record.database_adapter.finish_all(claimed) }
+    statements = capturing_statements { SolidQueue::ClaimedExecution.finish_all(claimed) }
 
     assert_empty SolidQueue::ClaimedExecution.where(id: claimed.map(&:id))
     assert_equal [ claimed.first.job_id, claimed.third.job_id ].sort, SolidQueue::Job.finished.pluck(:id).sort
@@ -205,7 +205,7 @@ class SolidQueue::ClaimedExecutionFinishInOneStatementTest < ActiveSupport::Test
     SolidQueue::Batch.enqueue { AddToBufferJob.perform_later(2) }
     claimed << claim_job(SolidQueue::Job.last)
 
-    assert_no_one_statement_finish { SolidQueue::Record.database_adapter.finish_all(claimed) }
+    assert_no_one_statement_finish { SolidQueue::ClaimedExecution.finish_all(claimed) }
     assert_equal claimed.map(&:job_id).sort, SolidQueue::Job.finished.pluck(:id).sort
     assert_empty SolidQueue::ClaimedExecution.all
   end

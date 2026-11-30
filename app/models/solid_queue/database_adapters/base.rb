@@ -15,9 +15,9 @@ module SolidQueue
         yield
       end
 
-      # Finishes each as finish does, in one transaction
+      # The block finishes each in one transaction
       def finish_all(claimed_executions)
-        ClaimedExecution.transaction { claimed_executions.each { |claimed_execution| finish(claimed_execution) } }
+        yield
       end
     end
   end
