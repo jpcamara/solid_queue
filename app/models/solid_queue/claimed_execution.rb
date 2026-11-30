@@ -102,16 +102,6 @@ module SolidQueue
       unblock_next_job_if finalize_claim { job.failed_with(error) }
     end
 
-    # Runs the block and deletes the claim in one transaction holding its lock,
-    # unless the claim is already gone. Returns whether it was there.
-    def finalize_claim
-      unless_already_finalized do
-        yield
-        destroy!
-        true
-      end
-    end
-
     private
       # A failure here means the job already ran but we couldn't record the
       # outcome, and the claim is still held by this living worker, where no
@@ -134,7 +124,21 @@ module SolidQueue
       end
 
       def finished
-        unblock_next_job_if self.class.database_adapter.finish(self)
+        finalized = self.class.database_adapter.finish(self) do
+          finalize_claim { job.finished! }
+        end
+
+        unblock_next_job_if finalized
+      end
+
+      # Runs the block and deletes the claim in one transaction holding its lock,
+      # unless the claim is already gone. Returns whether it was there.
+      def finalize_claim
+        unless_already_finalized do
+          yield
+          destroy!
+          true
+        end
       end
 
       # Unblock the next job outside the finalize transaction so a failure while
