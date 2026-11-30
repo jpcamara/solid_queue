@@ -14,14 +14,15 @@ module SolidQueue
         yield
       end
 
-      # Makes the blocked job ready if it gets a concurrency slot
+      # The block makes the blocked job ready if it gets a concurrency slot
       def release(blocked_execution)
-        blocked_execution.release_in_steps
+        yield
       end
 
-      # Gives back the job's slot and releases the next job blocked on its key
+      # The block gives back the job's slot and releases the next job blocked
+      # on its key
       def unblock_next(job)
-        job.unblock_next_blocked_job_in_steps
+        yield
       end
 
       # The block claims up to limit of the relation's ready executions.

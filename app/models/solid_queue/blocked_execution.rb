@@ -44,22 +44,20 @@ module SolidQueue
     end
 
     def release
-      self.class.database_adapter.release(self)
-    end
+      self.class.database_adapter.release(self) do
+        SolidQueue.instrument(:release_blocked, job_id: job.id, concurrency_key: concurrency_key, released: false) do |payload|
+          transaction do
+            if job.job_class.nil?
+              job.failed_with(Job::ClassMissingError.for(job))
+              destroy!
 
-    def release_in_steps
-      SolidQueue.instrument(:release_blocked, job_id: job.id, concurrency_key: concurrency_key, released: false) do |payload|
-        transaction do
-          if job.job_class.nil?
-            job.failed_with(Job::ClassMissingError.for(job))
-            destroy!
+              payload[:failed] = true
+            elsif job.acquire_concurrency_lock
+              promote_to_ready
+              destroy!
 
-            payload[:failed] = true
-          elsif job.acquire_concurrency_lock
-            promote_to_ready
-            destroy!
-
-            payload[:released] = true
+              payload[:released] = true
+            end
           end
         end
       end
