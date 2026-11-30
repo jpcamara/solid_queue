@@ -16,8 +16,7 @@ module SolidQueue
       private
         def postgresql?(connection)
           defined?(ActiveRecord::ConnectionAdapters::PostgreSQLAdapter) &&
-            connection.is_a?(ActiveRecord::ConnectionAdapters::PostgreSQLAdapter) &&
-            ActiveRecord.version >= Gem::Version.new("8.0")
+            connection.is_a?(ActiveRecord::ConnectionAdapters::PostgreSQLAdapter)
         end
     end
   end
