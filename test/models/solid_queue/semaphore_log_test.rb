@@ -249,7 +249,7 @@ class SolidQueue::SemaphoreLogTest < ActiveSupport::TestCase
     insert_row(id: 4, key: "alone", value: 1)
     connection.execute("SELECT setval('#{LOG}_id_seq', 100)")
 
-    statements = capturing_statements { SolidQueue::DatabaseAdapters.for(connection).expire_semaphores(1) }
+    statements = capturing_statements { SolidQueue::Semaphore.delete_expired(1) }
 
     assert_equal [ 3, 4 ], connection.select_values("SELECT id FROM #{LOG} ORDER BY id")
     assert_equal 3, statements.grep(/\ADELETE/).size, statements

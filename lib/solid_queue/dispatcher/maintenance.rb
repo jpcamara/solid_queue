@@ -49,7 +49,7 @@ module SolidQueue
     private
       def expire_semaphores
         wrap_in_app_executor do
-          Semaphore.database_adapter.expire_semaphores(batch_size)
+          Semaphore.delete_expired(batch_size)
         end
       end
 
