@@ -63,16 +63,8 @@ module SolidQueue
               expires_at, limit = bind.(job.concurrency_duration.from_now, Semaphore, :expires_at), bind.(job.concurrency_limit, Semaphore, :value)
               now = bind.(Time.current, Semaphore, :created_at)
 
-              ctes << <<~SQL
-                semaphore AS (
-                  INSERT INTO #{Semaphore.quoted_table_name} (key, value, expires_at, created_at, updated_at)
-                  SELECT #{bind.(job.concurrency_key, Semaphore, :key)}, #{limit} - 1, #{expires_at}, #{now}, #{now}
-                  #{"WHERE #{inserted_if}" if inserted_if}
-                  ON CONFLICT (key) DO UPDATE SET value = #{Semaphore.quoted_table_name}.value - 1, expires_at = EXCLUDED.expires_at
-                  WHERE #{Semaphore.quoted_table_name}.value > 0
-                  RETURNING id
-                )
-              SQL
+              key = bind.(job.concurrency_key, Semaphore, :key)
+              ctes << "semaphore AS (#{take_slot_sql(key:, limit:, expires_at:, now:, condition: inserted_if)})"
               ready_if = "WHERE EXISTS (SELECT 1 FROM semaphore)"
 
               arguments = values.keys.index { |name| name.to_s == "arguments" }
@@ -113,12 +105,12 @@ module SolidQueue
 
             sql = "WITH #{ctes.join(", ")} SELECT #{returned.join(", ")} FROM job".squish
 
+            # select_all doesn't clear the query cache, as a write would
+            ActiveRecord::Base.clear_query_caches_for_current_thread if connection.pool.dirties_query_cache
+
             eligible = job.saving_in_own_transaction? && connection.open_transactions == 1 &&
               !connection.current_transaction.materialized? && !connection.current_transaction.isolation_level &&
               nothing_written_after_insert?(job)
-
-            # select_all doesn't clear the query cache, as a write would
-            ActiveRecord::Base.clear_query_caches_for_current_thread if connection.pool.dirties_query_cache
 
             with_statement_autocommit(connection, eligible: eligible) do |autocommit|
               connection.internal_exec_query(sql, "#{Job.name} Create", binds, materialize_transactions: !autocommit).rows.first
