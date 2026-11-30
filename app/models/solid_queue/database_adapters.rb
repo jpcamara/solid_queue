@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 module SolidQueue
-  # Claiming and finishing jobs, by database. Base works on every database;
-  # a database's adapter overrides what it does differently.
+  # Claiming and finishing jobs, by database. Base runs the models' code, given
+  # as a block; a database's adapter overrides what it does differently.
   module DatabaseAdapters
     class << self
       def for(connection)
@@ -18,8 +18,7 @@ module SolidQueue
       private
         def postgresql?(connection)
           defined?(ActiveRecord::ConnectionAdapters::PostgreSQLAdapter) &&
-            connection.is_a?(ActiveRecord::ConnectionAdapters::PostgreSQLAdapter) &&
-            ActiveRecord.version >= Gem::Version.new("8.0")
+            connection.is_a?(ActiveRecord::ConnectionAdapters::PostgreSQLAdapter)
         end
 
         def mysql?(connection)

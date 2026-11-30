@@ -1,10 +1,10 @@
 require "test_helper"
 
 class SolidQueue::DatabaseAdaptersTest < ActiveSupport::TestCase
-  test "PostgreSQL on Active Record 8 or later and MySQL get their own adapters, other databases the base one" do
+  test "PostgreSQL and MySQL get their own adapters, other databases the base one" do
     connection = SolidQueue::Record.connection
 
-    expected = if connection.adapter_name == "PostgreSQL" && ActiveRecord.version >= Gem::Version.new("8.0")
+    expected = if connection.adapter_name == "PostgreSQL"
       SolidQueue::DatabaseAdapters::Postgresql
     elsif connection.adapter_name.in?(%w[ Mysql2 Trilogy ]) && !connection.mariadb?
       SolidQueue::DatabaseAdapters::Mysql

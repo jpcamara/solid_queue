@@ -102,20 +102,11 @@ module SolidQueue
     end
 
     def failed_with(error)
-      finalize { job.failed_with(error) }
+      unblock_next_job_if finalize_claim { job.failed_with(error) }
     end
 
-    # Runs the block and deletes the claim in one transaction holding its lock,
-    # unless the claim is already gone. Returns whether it was there.
-    def finalize_claim
-      unless_already_finalized do
-        yield
-        destroy!
-        true
-      end
-    end
-
-    # As finalize_claim, deleting the claim instead of reading it first
+    # Deletes the claim and runs the block in one transaction, unless the claim
+    # is already gone. Returns whether it was there.
     def finalize_claim_by_deleting
       transaction do
         next false unless self.class.unscoped.where(id: id).delete_all == 1
@@ -147,19 +138,28 @@ module SolidQueue
       end
 
       def finished
-        finalized = self.class.database_adapter.finish(self)
+        finalized = self.class.database_adapter.finish(self) do
+          finalize_claim { job.finished! }
+        end
 
-        # Outside the finish transaction, as in finalize
-        job.unblock_next_blocked_job if finalized
+        unblock_next_job_if finalized
       end
 
-      def finalize(&block)
-        finalized = finalize_claim(&block)
+      # Runs the block and deletes the claim in one transaction holding its lock,
+      # unless the claim is already gone. Returns whether it was there.
+      def finalize_claim
+        unless_already_finalized do
+          yield
+          destroy!
+          true
+        end
+      end
 
-        # Unblock the next job outside the finalize transaction so a failure while
-        # releasing the concurrency lock or dispatching the next job can't roll back
-        # a job that already finished or failed. Only the actor that owned and
-        # finalized the claim gets here, so the lock is released exactly once.
+      # Unblock the next job outside the finalize transaction so a failure while
+      # releasing the concurrency lock or dispatching the next job can't roll back
+      # a job that already finished or failed. Only the actor that owned and
+      # finalized the claim gets here, so the lock is released exactly once.
+      def unblock_next_job_if(finalized)
         job.unblock_next_blocked_job if finalized
       end
 

@@ -31,7 +31,9 @@ module SolidQueue
         def select_and_lock(queue_relation, process_id, limit)
           return [] if limit <= 0
 
-          database_adapter.claim(queue_relation, process_id, limit)
+          database_adapter.claim(queue_relation, process_id, limit) do
+            claim_in_transaction(queue_relation, process_id, limit)
+          end
         end
 
         def select_candidates(queue_relation, limit)
