@@ -8,7 +8,14 @@ module SolidQueue
 
     class << self
       def claim(queue_list, limit, process_id)
-        database_adapter.claim(queue_list, process_id, limit)
+        database_adapter.claim(queue_list, process_id, limit) do
+          claim_from_each_queue(queue_list, limit) do |queue_relation, remaining|
+            transaction do
+              candidates = select_candidates(queue_relation, remaining)
+              lock_candidates(candidates, process_id)
+            end
+          end
+        end
       end
 
       # Yields each queue's relation with how many are left to claim, and its
@@ -25,13 +32,6 @@ module SolidQueue
 
       def aggregated_count_across(queue_list)
         QueueSelector.new(queue_list, self).scoped_relations.map(&:count).sum
-      end
-
-      def claim_in_transaction(queue_relation, process_id, limit)
-        transaction do
-          candidates = select_candidates(queue_relation, limit)
-          lock_candidates(candidates, process_id)
-        end
       end
 
       private
