@@ -108,8 +108,9 @@ module SolidQueue
         yield
       end
 
+      # The block creates the job's execution, or finds the one it has
       def create_execution(execution_class, job)
-        execution_class.create_or_find_by!(job: job)
+        yield
       end
     end
   end

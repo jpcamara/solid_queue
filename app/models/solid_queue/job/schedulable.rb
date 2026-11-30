@@ -40,7 +40,7 @@ module SolidQueue
 
       private
         def schedule
-          self.class.database_adapter.schedule([ self ]) { self.class.database_adapter.create_execution(ScheduledExecution, self) }
+          self.class.database_adapter.schedule([ self ]) { self.class.database_adapter.create_execution(ScheduledExecution, self) { ScheduledExecution.create_or_find_by!(job: self) } }
         end
 
         def execution

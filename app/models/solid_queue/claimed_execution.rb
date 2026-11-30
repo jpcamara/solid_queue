@@ -122,7 +122,8 @@ module SolidQueue
       unblock_next_job_if finalize_claim { job.failed_with(error) }
     end
 
-    # As finalize_claim, deleting the claim instead of reading it first
+    # Deletes the claim and runs the block in one transaction, unless the claim
+    # is already gone. Returns whether it was there.
     def finalize_claim_by_deleting
       transaction do
         next false unless self.class.unscoped.where(id: id).delete_all == 1

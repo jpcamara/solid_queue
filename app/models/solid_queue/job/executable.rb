@@ -111,7 +111,7 @@ module SolidQueue
 
       private
         def ready
-          self.class.database_adapter.make_ready([ self ]) { self.class.database_adapter.create_execution(ReadyExecution, self) }
+          self.class.database_adapter.make_ready([ self ]) { self.class.database_adapter.create_execution(ReadyExecution, self) { ReadyExecution.create_or_find_by!(job: self) } }
         end
 
         def execution
