@@ -3,14 +3,15 @@
 module SolidQueue
   module DatabaseAdapters
     class Base
-      # Runs the INSERT Active Record built, given as the block
+      # The block runs the INSERT Active Record built
       def insert_job(job, *)
         yield
       end
 
-      # Returns the jobs enqueued
+      # The block creates the jobs and makes each ready, scheduled or blocked.
+      # Returns the jobs enqueued.
       def enqueue_all(active_jobs)
-        Job.create_all_and_prepare_for_execution(active_jobs)
+        yield
       end
 
       # Makes the blocked job ready if it gets a concurrency slot
@@ -23,15 +24,16 @@ module SolidQueue
         job.unblock_next_blocked_job_in_steps
       end
 
-      # Returns the claimed executions
+      # The block claims up to limit of the relation's ready executions.
+      # Returns the claimed executions.
       def claim(queue_relation, process_id, limit)
-        ReadyExecution.claim_in_transaction(queue_relation, process_id, limit)
+        yield
       end
 
-      # Finishes the job and deletes its claim, unless the claim is already gone.
-      # Returns whether it was there.
+      # The block finishes the job and deletes its claim, unless the claim is
+      # already gone. Returns whether it was there.
       def finish(claimed_execution)
-        claimed_execution.finalize_claim { claimed_execution.job.finished! }
+        yield
       end
     end
   end
