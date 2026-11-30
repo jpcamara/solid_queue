@@ -57,7 +57,7 @@ module SolidQueue
         job_class ? job_class.concurrency_duration : SolidQueue.default_concurrency_control_period
       end
 
-      # The most jobs that can wait blocked on the job's key, or nil for no cap
+      # nil for no cap
       def concurrency_max_blocked
         job_class&.concurrency_max_blocked
       end
@@ -78,6 +78,10 @@ module SolidQueue
 
       def blocked?
         blocked_execution.present?
+      end
+
+      def discardable_on_enqueue?
+        due? && blocked_queue_full?
       end
 
       def job_class
@@ -141,7 +145,6 @@ module SolidQueue
           return BlockedExecution.create_or_find_by!(job: self) unless concurrency_max_blocked
 
           transaction do
-            # Lock the semaphore row to serialize concurrent enqueues racing to fill the cap.
             Semaphore.lock.find_by(key: concurrency_key)
 
             if BlockedExecution.where(concurrency_key: concurrency_key).count < concurrency_max_blocked

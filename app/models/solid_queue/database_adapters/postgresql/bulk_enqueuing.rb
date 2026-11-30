@@ -7,14 +7,19 @@ module SolidQueue
         # Due limited jobs take their slots for the whole set before they're
         # inserted, in two statements: one creates the missing semaphores and
         # locks the others, one takes slots from those. Slots go in the order
-        # the jobs were given. Batches are locked before semaphores, by key, as
-        # single enqueues lock them, so the two don't deadlock.
+        # the jobs were given. A job over its max_blocked, counting the set's
+        # jobs ahead of it, isn't inserted. Batches are locked before
+        # semaphores, by key, as single enqueues lock them, so the two don't
+        # deadlock.
         def enqueue_all(active_jobs)
           return super unless active_jobs.any?(&:concurrency_limited?)
 
           # Serialized first, so a job that can't be fails before taking a slot
           job_rows = active_jobs.map { |active_job| Job.attributes_from_active_job(active_job) }
           if slots = Job.with_connection { |connection| take_all_slots(connection, active_jobs, job_rows) }
+            discarded, job_rows = job_rows.partition { |attributes| slots[attributes[:active_job_id]] == false }
+            BatchExecution.count_into_batches(discarded.map { |attributes| Job.new(attributes) })
+
             job_rows.each do |attributes|
               if lock = slots[attributes[:active_job_id]]
                 attributes[:arguments] = attributes[:arguments].merge(Job::ConcurrencyControls::CONCURRENCY_LOCK_KEY => lock)
@@ -42,8 +47,8 @@ module SolidQueue
             (others.any? ? Job.dispatch_all(others) : []) + taken
           end
 
-          # Each due limited job's slot by Active Job id, nil for none. Returns
-          # nil when the set can't take its slots this way.
+          # Each due limited job's slot by Active Job id, nil for none, false if
+          # discarded. Returns nil when the set can't take its slots this way.
           def take_all_slots(connection, active_jobs, job_rows)
             now = Time.current
             limited = active_jobs.zip(job_rows).select { |job, _| job.concurrency_limited? && job.scheduled_at <= now }
@@ -55,18 +60,41 @@ module SolidQueue
 
             lock_batches(connection, active_jobs)
             taken = take_slots_for_all(connection, by_key.map { |key, jobs| { key:, n: jobs.size, limit: limits[key], expires_at: expiries[key] } }, now)
+            blocked = count_blocked(connection, by_key.transform_values { |jobs| jobs.filter_map { |job| job.class.concurrency_max_blocked }.max }.compact)
 
             by_key.each_with_object({}) do |(key, jobs), slots|
               semaphore_id, count = taken[key]
               jobs.each_with_index do |job, index|
-                slots[job.job_id] = ({ "semaphore_id" => semaphore_id, "limit" => limits[key] } if index < count)
+                max_blocked = job.class.concurrency_max_blocked
+                slots[job.job_id] =
+                  if index < count
+                    { "semaphore_id" => semaphore_id, "limit" => limits[key] }
+                  elsif !blocked.key?(key)
+                    nil
+                  elsif max_blocked.nil? || blocked[key] < max_blocked
+                    # Counting the set's jobs blocked ahead of it
+                    blocked[key] += 1
+                    nil
+                  else
+                    false
+                  end
               end
             end
           end
 
+          # Counted up to the highest cap, after the keys are locked
+          def count_blocked(connection, max_blocked_by_key)
+            return {} if max_blocked_by_key.empty?
+
+            connection.exec_query(<<~SQL.squish, "#{BlockedExecution.name} Count", [ json_bind(max_blocked_by_key.map { |key, max| { key:, max: } }) ]).rows.to_h
+              SELECT wanted.key, (SELECT count(*) FROM (SELECT 1 FROM #{BlockedExecution.quoted_table_name} WHERE concurrency_key = wanted.key LIMIT wanted.max) blocked)
+              FROM json_to_recordset($1::json) AS wanted(key text, max integer)
+            SQL
+          end
+
           def slots_takeable_for_all?(active_jobs, limited)
             active_jobs.map(&:job_id).uniq.size == active_jobs.size &&
-              limited.all? { |job, _| job.class.concurrency_on_conflict == :block && job.class.concurrency_max_blocked.nil? && job.class.concurrency_limit.to_i >= 1 } &&
+              limited.all? { |job, _| job.class.concurrency_on_conflict == :block && job.class.concurrency_limit.to_i >= 1 } &&
               limited.group_by { |_, attributes| attributes[:concurrency_key] }.values.all? { |pairs| pairs.map { |job, _| [ job.class.concurrency_limit, job.class.concurrency_duration ] }.uniq.one? }
           end
 

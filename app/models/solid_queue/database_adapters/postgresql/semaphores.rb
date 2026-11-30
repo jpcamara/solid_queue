@@ -7,6 +7,14 @@ module SolidQueue
       # semaphores table. Arguments are SQL binds or expressions.
       module Semaphores
         private
+          # In statements of their own, so the next one counts what the last
+          # holder committed. A missing semaphore is created with every slot free,
+          # so there's a row to lock.
+          def lock_semaphore_first(connection, job)
+            lock_batches(connection, [ job ])
+            create_semaphores(connection, [ { key: job.concurrency_key, value: job.concurrency_limit, expires_at: connection.quoted_date(job.concurrency_duration.from_now) } ], Time.current)
+          end
+
           # Takes a slot as Semaphore.wait does, returning the semaphore's id, or no row
           def take_slot_sql(key:, limit:, expires_at:, now:, condition: nil)
             <<~SQL
