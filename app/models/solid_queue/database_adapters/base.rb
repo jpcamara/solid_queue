@@ -41,19 +41,16 @@ module SolidQueue
         yield
       end
 
-      # Until the transaction ends, so callers on the key take turns
+      # The block locks the key until the transaction ends, so callers on it
+      # take turns
       def lock_concurrency_key(key)
-        Semaphore.lock.find_by(key: key)
+        yield
       end
 
-      # Read in one statement, without locking, so both come from one moment
+      # The block returns whether the key has no slot free and count jobs
+      # blocked
       def full_with_blocked?(key, count)
-        full = Semaphore.where(key: key, value: ..0)
-        if count.positive?
-          count_th = BlockedExecution.where(concurrency_key: key).offset(count - 1).limit(1).select(1)
-          full = full.where(count_th.arel.exists)
-        end
-        full.exists?
+        yield
       end
 
       # The block deletes the expired semaphores. Run by the dispatcher's
