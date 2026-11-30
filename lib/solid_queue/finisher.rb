@@ -47,7 +47,8 @@ module SolidQueue
       end
 
       def finish_group(executions)
-        finished = wrap_in_app_executor { finish_together(executions) }
+        # One on its own has nothing to share a transaction with
+        finished = executions.many? && wrap_in_app_executor { finish_together(executions) }
         executions.each { |execution| finish_alone(execution) } unless finished
       end
 

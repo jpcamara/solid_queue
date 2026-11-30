@@ -133,7 +133,7 @@ class WorkerTest < ActiveSupport::TestCase
     subscriber = ErrorBuffer.new
     Rails.error.subscribe(subscriber)
 
-    SolidQueue::Record.database_adapter.stubs(:finish).raises(ActiveRecord::StatementInvalid.new("transient DB glitch"))
+    SolidQueue::ClaimedExecution.any_instance.stubs(:finished).raises(ActiveRecord::StatementInvalid.new("transient DB glitch"))
 
     AddToBufferJob.perform_later "hey!"
 
@@ -170,7 +170,7 @@ class WorkerTest < ActiveSupport::TestCase
   test "worker stops and releases the claim when finishing a job fails" do
     previous_on_thread_error, SolidQueue.on_thread_error = SolidQueue.on_thread_error, ->(*) { }
 
-    SolidQueue::Record.database_adapter.stubs(:finish).raises(ActiveRecord::StatementInvalid.new("transient DB glitch"))
+    SolidQueue::ClaimedExecution.any_instance.stubs(:finished).raises(ActiveRecord::StatementInvalid.new("transient DB glitch"))
 
     AddToBufferJob.perform_later "hey!"
 
