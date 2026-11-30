@@ -44,6 +44,13 @@ module SolidQueue
         end
       end
 
+      # Finishes them together, for a worker's finisher
+      def finish_all(claimed_executions)
+        database_adapter.finish_all(claimed_executions) do
+          transaction { claimed_executions.each(&:finish) }
+        end
+      end
+
       def release_all
         SolidQueue.instrument(:release_many_claimed) do |payload|
           includes(:job).tap do |executions|

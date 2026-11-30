@@ -53,17 +53,10 @@ module SolidQueue
 
       # Returns whether it could
       def finish_together(executions)
-        # Alone, which may not need a transaction
-        if executions.one? then adapter.finish(executions.first)
-        else adapter.finish_all(executions)
-        end
+        ClaimedExecution.finish_all(executions)
         true
       rescue
         false
-      end
-
-      def adapter
-        ClaimedExecution.database_adapter
       end
 
       # As a worker's thread does without a finisher
