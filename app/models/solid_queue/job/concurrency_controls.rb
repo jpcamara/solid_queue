@@ -21,12 +21,10 @@ module SolidQueue
       end
 
       def unblock_next_blocked_job
-        self.class.database_adapter.unblock_next(self)
-      end
-
-      def unblock_next_blocked_job_in_steps
-        if release_concurrency_lock
-          release_next_blocked_job
+        self.class.database_adapter.unblock_next(self) do
+          if release_concurrency_lock
+            release_next_blocked_job
+          end
         end
       end
 
