@@ -119,7 +119,8 @@ module SolidQueue
     end
 
     def failed_with(error)
-      unblock_next_job_if finalize_claim { job.failed_with(error) }
+      finalized = finalize_claim { job.failed_with(error) }
+      unblock_next_job_if finalized
     end
 
     # Deletes the claim and runs the block in one transaction, unless the claim
