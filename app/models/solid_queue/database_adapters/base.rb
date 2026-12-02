@@ -3,9 +3,9 @@
 module SolidQueue
   module DatabaseAdapters
     class Base
-      # The block claims up to limit of the relation's ready executions.
+      # The block claims up to limit ready executions from the list's queues.
       # Returns the claimed executions.
-      def claim(queue_relation, process_id, limit)
+      def claim(queue_list, process_id, limit)
         yield
       end
 
