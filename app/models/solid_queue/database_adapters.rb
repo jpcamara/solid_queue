@@ -14,9 +14,12 @@ module SolidQueue
       end
 
       private
+        # Active Record 7.1 lacks APIs the adapter's statements use. They're
+        # tested on Active Record 8 and later.
         def postgresql?(connection)
           defined?(ActiveRecord::ConnectionAdapters::PostgreSQLAdapter) &&
-            connection.is_a?(ActiveRecord::ConnectionAdapters::PostgreSQLAdapter)
+            connection.is_a?(ActiveRecord::ConnectionAdapters::PostgreSQLAdapter) &&
+            ActiveRecord.version >= Gem::Version.new("8.0")
         end
     end
   end

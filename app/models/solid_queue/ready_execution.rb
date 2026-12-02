@@ -18,12 +18,13 @@ module SolidQueue
         end
       end
 
-      # Yields each queue's relation with how many are left to claim
+      # Yields each queue's relation with how many are left to claim, and its
+      # name, or :all for every queue
       def claim_from_each_queue(queue_list, limit)
-        QueueSelector.new(queue_list, self).scoped_relations.flat_map do |queue_relation|
+        QueueSelector.new(queue_list, self).relations_by_queue.flat_map do |key, queue_relation|
           next [] if limit <= 0
 
-          yield(queue_relation, limit).tap do |locked|
+          yield(queue_relation, limit, key).tap do |locked|
             limit -= locked.size
           end
         end
