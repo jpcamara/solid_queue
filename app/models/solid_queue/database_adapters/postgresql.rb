@@ -3,6 +3,7 @@
 module SolidQueue
   module DatabaseAdapters
     class Postgresql < Base
+      include ClaimCursors
     end
   end
 end
