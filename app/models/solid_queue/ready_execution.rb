@@ -10,10 +10,7 @@ module SolidQueue
       def claim(queue_list, limit, process_id)
         database_adapter.claim(queue_list, process_id, limit) do
           claim_from_each_queue(queue_list, limit) do |queue_relation, remaining|
-            transaction do
-              candidates = select_candidates(queue_relation, remaining)
-              lock_candidates(candidates, process_id)
-            end
+            claim_in_transaction(queue_relation, process_id, remaining)
           end
         end
       end
@@ -33,16 +30,24 @@ module SolidQueue
         QueueSelector.new(queue_list, self).scoped_relations.map(&:count).sum
       end
 
+      # with_jobs loads each claim's job with it
+      def claim_in_transaction(queue_relation, process_id, limit, with_jobs: false)
+        transaction do
+          candidates = select_candidates(queue_relation, limit)
+          lock_candidates(candidates, process_id, with_jobs: with_jobs)
+        end
+      end
+
       private
         def select_candidates(queue_relation, limit)
           # Force query execution here with #to_a to avoid unintended FOR UPDATE query executions
           queue_relation.ordered.limit(limit).non_blocking_lock.select(:id, :job_id).to_a
         end
 
-        def lock_candidates(executions, process_id)
+        def lock_candidates(executions, process_id, with_jobs:)
           return [] if executions.none?
 
-          SolidQueue::ClaimedExecution.claiming(executions.map(&:job_id), process_id) do |claimed|
+          SolidQueue::ClaimedExecution.claiming(executions.map(&:job_id), process_id, with_jobs: with_jobs) do |claimed|
             ids_to_delete = executions.index_by(&:job_id).values_at(*claimed.map(&:job_id)).map(&:id)
             where(id: ids_to_delete).delete_all
           end

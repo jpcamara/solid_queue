@@ -14,6 +14,11 @@ module SolidQueue
       def finish(claimed_execution)
         yield
       end
+
+      # The block creates the job's execution, or finds the one it has
+      def create_execution(execution_class, job)
+        yield
+      end
     end
   end
 end

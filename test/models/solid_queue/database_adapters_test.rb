@@ -1,9 +1,13 @@
 require "test_helper"
 
 class SolidQueue::DatabaseAdaptersTest < ActiveSupport::TestCase
-  test "PostgreSQL gets its own adapter, other databases the base one" do
-    expected = if SolidQueue::Record.connection.adapter_name == "PostgreSQL"
+  test "PostgreSQL and MySQL get their own adapters, other databases the base one" do
+    connection = SolidQueue::Record.connection
+
+    expected = if connection.adapter_name == "PostgreSQL"
       SolidQueue::DatabaseAdapters::Postgresql
+    elsif connection.adapter_name.in?(%w[ Mysql2 Trilogy ]) && !connection.mariadb?
+      SolidQueue::DatabaseAdapters::Mysql
     else
       SolidQueue::DatabaseAdapters::Base
     end

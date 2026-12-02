@@ -8,6 +8,8 @@ module SolidQueue
       def for(connection)
         if postgresql?(connection)
           @postgresql ||= Postgresql.new
+        elsif mysql?(connection)
+          @mysql ||= Mysql.new
         else
           @base ||= Base.new
         end
@@ -17,6 +19,11 @@ module SolidQueue
         def postgresql?(connection)
           defined?(ActiveRecord::ConnectionAdapters::PostgreSQLAdapter) &&
             connection.is_a?(ActiveRecord::ConnectionAdapters::PostgreSQLAdapter)
+        end
+
+        def mysql?(connection)
+          defined?(ActiveRecord::ConnectionAdapters::AbstractMysqlAdapter) &&
+            connection.is_a?(ActiveRecord::ConnectionAdapters::AbstractMysqlAdapter) && !connection.mariadb?
         end
     end
   end
