@@ -3,6 +3,17 @@
 module SolidQueue
   module DatabaseAdapters
     class Base
+      # The block runs the INSERT Active Record built
+      def insert_job(job, *)
+        yield
+      end
+
+      # The block creates the jobs and makes each ready, scheduled or blocked.
+      # Returns the jobs enqueued.
+      def enqueue_all(active_jobs)
+        yield
+      end
+
       # The block claims up to limit ready executions from the list's queues.
       # Returns the claimed executions.
       def claim(queue_list, process_id, limit)

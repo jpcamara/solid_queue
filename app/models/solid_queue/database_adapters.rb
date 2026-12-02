@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
 module SolidQueue
-  # Claiming and finishing jobs, by database. Base runs the models' code, given
-  # as a block; a database's adapter overrides what it does differently.
+  # Enqueuing, claiming and finishing jobs, by database. Base runs the models'
+  # code, given as a block; a database's adapter overrides what it does
+  # differently.
   module DatabaseAdapters
     class << self
       def for(connection)
