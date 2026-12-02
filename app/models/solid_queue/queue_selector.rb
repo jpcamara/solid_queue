@@ -18,6 +18,16 @@ module SolidQueue
       end
     end
 
+    # By queue name, or :all, a symbol so a queue named "*" isn't taken for it
+    def relations_by_queue
+      case
+      when all?  then { all: relation.all }
+      when none? then {}
+      else
+        queue_names.index_with { |queue_name| relation.queued_as(queue_name) }
+      end
+    end
+
     private
       def all?
         include_all_queues? && paused_queues.empty?
