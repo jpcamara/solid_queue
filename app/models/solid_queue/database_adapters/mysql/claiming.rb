@@ -5,8 +5,10 @@ module SolidQueue
     class Mysql
       module Claiming
         # Loads the claims' jobs in the same query
-        def claim(queue_relation, process_id, limit)
-          ReadyExecution.claim_in_transaction(queue_relation, process_id, limit, with_jobs: true)
+        def claim(queue_list, process_id, limit)
+          ReadyExecution.claim_from_each_queue(queue_list, limit) do |queue_relation, remaining|
+            ReadyExecution.claim_in_transaction(queue_relation, process_id, remaining, with_jobs: true)
+          end
         end
       end
     end
