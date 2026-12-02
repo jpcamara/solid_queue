@@ -256,27 +256,6 @@ module SolidQueue
             [ rows.map { |row| claim_from(row) }, positions ]
           end
 
-          def run_claim(connection, sql, binds)
-            # select_all doesn't clear the query cache, as a write would
-            ActiveRecord::Base.clear_query_caches_for_current_thread if connection.pool.dirties_query_cache
-
-            connection.select_all(sql, "SolidQueue::ReadyExecution Claim", binds, preparable: true).to_a
-          end
-
-          def claim_from(row)
-            claim = ClaimedExecution.instantiate("id" => row.delete("claimed_id"), "job_id" => row["id"],
-              "process_id" => row.delete("claimed_process_id"), "created_at" => row.delete("claimed_created_at"))
-            claim.association(:job).target = Job.instantiate(row)
-            claim
-          end
-
-          def instrument_claim(process_id, claimed)
-            if claimed.any?
-              job_ids = claimed.map(&:job_id)
-              SolidQueue.instrument(:claim, process_id: process_id, job_ids: job_ids, size: claimed.size, claimed_job_ids: job_ids)
-            end
-          end
-
           def positioned_claim_sql
             @positioned_claim_sql ||= begin
               ready, claims, jobs = ReadyExecution.quoted_table_name, ClaimedExecution.quoted_table_name, Job.quoted_table_name
