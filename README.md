@@ -459,6 +459,7 @@ There are several settings that control how Solid Queue works that you can set a
 - `claim_cursors`: whether to claim along [claim cursors](#claim-cursors-on-postgresql) on PostgreSQL—defaults to `false`. It has no effect on other databases.
 - `claim_cursors_discovery_interval`: how often each process runs a floored [discovery pass](#claim-cursors-on-postgresql) for each queue—defaults to 1 second.
 - `claim_cursors_full_discovery_interval`: how often each process runs a full [discovery pass](#claim-cursors-on-postgresql) for each queue—defaults to 10 seconds. `0` makes every discovery pass full.
+- `database_adapter`: an object that runs Solid Queue's database operations (enqueuing, making jobs ready, scheduling, claiming, finishing and releasing them) instead of the adapter Solid Queue picks for the database. It's meant for gems that keep jobs elsewhere, and should subclass `SolidQueue::DatabaseAdapters::Base`, overriding what they do differently. `nil` by default.
 
 ### Validating the configuration
 

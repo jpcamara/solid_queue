@@ -3,11 +3,14 @@
 module SolidQueue
   # Enqueuing, claiming, finishing and releasing jobs, by database. Base runs
   # the models' code, given as a block; a database's adapter overrides what
-  # it does differently.
+  # it does differently. An app or gem can set its own as
+  # SolidQueue.database_adapter.
   module DatabaseAdapters
     class << self
       def for(connection)
-        if postgresql?(connection)
+        if SolidQueue.database_adapter
+          SolidQueue.database_adapter
+        elsif postgresql?(connection)
           @postgresql ||= Postgresql.new
         else
           @base ||= Base.new

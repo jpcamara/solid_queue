@@ -25,6 +25,22 @@ module SolidQueue
         yield
       end
 
+      # The block makes them ready in the ready executions table
+      def make_ready(jobs)
+        yield
+      end
+
+      # The block schedules them in the scheduled executions table
+      def schedule(jobs)
+        yield
+      end
+
+      # The block dispatches them from the scheduled executions table and
+      # returns how many
+      def dispatch_scheduled(batch_size)
+        yield
+      end
+
       # The block claims up to limit ready executions from the list's queues.
       # Returns the claimed executions.
       def claim(queue_list, process_id, limit)
