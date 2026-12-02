@@ -6,6 +6,7 @@ module SolidQueue
       include Enqueuing, BulkEnqueuing, Claiming, Finishing, Releasing, Unblocking
       include Semaphores
       include Autocommit
+      include ClaimCursors
     end
   end
 end
