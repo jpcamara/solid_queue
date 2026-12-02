@@ -8,8 +8,22 @@ module SolidQueue
 
     class << self
       def claim(queue_list, limit, process_id)
+        database_adapter.claim(queue_list, process_id, limit) do
+          claim_from_each_queue(queue_list, limit) do |queue_relation, remaining|
+            transaction do
+              candidates = select_candidates(queue_relation, remaining)
+              lock_candidates(candidates, process_id)
+            end
+          end
+        end
+      end
+
+      # Yields each queue's relation with how many are left to claim
+      def claim_from_each_queue(queue_list, limit)
         QueueSelector.new(queue_list, self).scoped_relations.flat_map do |queue_relation|
-          select_and_lock(queue_relation, process_id, limit).tap do |locked|
+          next [] if limit <= 0
+
+          yield(queue_relation, limit).tap do |locked|
             limit -= locked.size
           end
         end
@@ -20,17 +34,6 @@ module SolidQueue
       end
 
       private
-        def select_and_lock(queue_relation, process_id, limit)
-          return [] if limit <= 0
-
-          database_adapter.claim(queue_relation, process_id, limit) do
-            transaction do
-              candidates = select_candidates(queue_relation, limit)
-              lock_candidates(candidates, process_id)
-            end
-          end
-        end
-
         def select_candidates(queue_relation, limit)
           # Force query execution here with #to_a to avoid unintended FOR UPDATE query executions
           queue_relation.ordered.limit(limit).non_blocking_lock.select(:id, :job_id).to_a
