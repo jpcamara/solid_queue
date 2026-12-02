@@ -113,20 +113,15 @@ module SolidQueue
 
             sql = "WITH #{ctes.join(", ")} SELECT #{returned.join(", ")} FROM job".squish
 
-            on_its_own = job.saving_in_own_transaction? && connection.open_transactions == 1 &&
+            eligible = job.saving_in_own_transaction? && connection.open_transactions == 1 &&
               !connection.current_transaction.materialized? && !connection.current_transaction.isolation_level &&
-              nothing_written_after_insert?(job) && running_queries_cancellable? && nothing_to_read?(connection)
+              nothing_written_after_insert?(job)
 
             # select_all doesn't clear the query cache, as a write would
             ActiveRecord::Base.clear_query_caches_for_current_thread if connection.pool.dirties_query_cache
 
-            completed = false
-            begin
-              connection.internal_exec_query(sql, "#{Job.name} Create", binds, materialize_transactions: !on_its_own).rows.first.tap { completed = true }
-            ensure
-              # Interrupted while waiting on a lock, it would still commit once it
-              # got it
-              connection.send(:cancel_any_running_query) if on_its_own && !completed
+            with_statement_autocommit(connection, eligible: eligible) do |autocommit|
+              connection.internal_exec_query(sql, "#{Job.name} Create", binds, materialize_transactions: !autocommit).rows.first
             end
           end
 
@@ -153,20 +148,6 @@ module SolidQueue
               else false
               end
             end
-          end
-
-          # A connection the server closed has its closing message waiting. BEGIN
-          # would reconnect; a statement on its own can't be retried safely.
-          def nothing_to_read?(connection)
-            raw = connection.send(:any_raw_connection)
-            !IO.select([ raw.socket_io ], nil, nil, 0)
-          rescue PG::Error, IOError
-            false
-          end
-
-          # Active Record can't cancel a query with libpq 18 and pg before 1.6
-          def running_queries_cancellable?
-            !(PG.library_version >= 18_00_00 && Gem::Version.new(PG::VERSION) < Gem::Version.new("1.6.0"))
           end
       end
     end

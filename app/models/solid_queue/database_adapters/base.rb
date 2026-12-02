@@ -14,6 +14,17 @@ module SolidQueue
         yield
       end
 
+      # The block makes the blocked job ready if it gets a concurrency slot
+      def release(blocked_execution)
+        yield
+      end
+
+      # The block gives back the job's slot and releases the next job blocked
+      # on its key
+      def unblock_next(job)
+        yield
+      end
+
       # The block claims up to limit ready executions from the list's queues.
       # Returns the claimed executions.
       def claim(queue_list, process_id, limit)
