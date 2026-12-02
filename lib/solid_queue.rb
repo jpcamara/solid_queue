@@ -49,6 +49,10 @@ module SolidQueue
   mattr_accessor :clear_finished_jobs_after, default: 1.day
   mattr_accessor :default_concurrency_control_period, default: 3.minutes
 
+  # See DatabaseAdapters::Postgresql::ScheduledDispatching
+  mattr_accessor :dispatch_cursors, default: false
+  mattr_accessor :dispatch_cursors_full_pass_interval, default: 10.seconds
+
   # Replaces the adapter picked for the database
   mattr_accessor :database_adapter
 

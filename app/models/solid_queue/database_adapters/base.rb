@@ -41,6 +41,16 @@ module SolidQueue
         yield
       end
 
+      # The block deletes them from the jobs table
+      def clear_finished(batch_size:, finished_before:, class_name:, sleep_between_batches:)
+        yield
+      end
+
+      # The block deletes them from the batches table
+      def clear_finished_batches(batch_size:, finished_before:, sleep_between_batches:)
+        yield
+      end
+
       # The block claims up to limit ready executions from the list's queues.
       # Returns the claimed executions.
       def claim(queue_list, process_id, limit)

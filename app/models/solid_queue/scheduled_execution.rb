@@ -12,14 +12,21 @@ module SolidQueue
 
     class << self
       def dispatch_next_batch(batch_size)
-        database_adapter.dispatch_scheduled(batch_size) do
-          transaction do
-            job_ids = next_batch(batch_size).non_blocking_lock.pluck(:job_id)
-            if job_ids.empty? then 0
-            else
-              SolidQueue.instrument(:dispatch_scheduled, batch_size: batch_size) do |payload|
-                payload[:size] = dispatch_jobs(job_ids)
-              end
+        database_adapter.dispatch_scheduled(batch_size) { dispatch_due(batch_size) }
+      end
+
+      # Yields how many it selected and the last one's position
+      def dispatch_due(batch_size, after: nil)
+        transaction do
+          batch = next_batch(batch_size)
+          batch = batch.where("(scheduled_at, priority, job_id) > (?, ?, ?)", *after) if after
+          rows = batch.non_blocking_lock.pluck(:job_id, :scheduled_at, :priority)
+          yield rows.size, rows.last&.values_at(1, 2, 0) if block_given?
+
+          if rows.empty? then 0
+          else
+            SolidQueue.instrument(:dispatch_scheduled, batch_size: batch_size) do |payload|
+              payload[:size] = dispatch_jobs(rows.map(&:first))
             end
           end
         end
