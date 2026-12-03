@@ -24,6 +24,11 @@ module SolidQueue
         Array(concurrency_keys).count { |concurrency_key| release_one(concurrency_key) }
       end
 
+      # Releases one blocked execution for each of the keys that has a slot free
+      def release_releasable(concurrency_keys)
+        release_many releasable(concurrency_keys)
+      end
+
       def release_one(concurrency_key)
         transaction do
           if execution = ordered.where(concurrency_key: concurrency_key).limit(1)

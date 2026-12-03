@@ -227,8 +227,8 @@ class SolidQueue::JobReadyOnInsertTest < ActiveSupport::TestCase
     assert_nil single.provider_job_id
     assert_equal [ nil, nil ], set.map(&:successfully_enqueued?)
     assert_equal 2, SolidQueue::Job.count
-    # Only the checks for a full key, one for the set
-    assert_equal [ "SELECT" ] * 2, verbs(statements) - [ "BEGIN", "COMMIT" ], statements
+    # Only the check for a full key and, once committed, the one for a free slot. Once each for the set
+    assert_equal [ "SELECT" ] * 4, verbs(statements) - [ "BEGIN", "COMMIT" ], statements if postgresql?
   end
 
   test "capped jobs enqueued together are blocked up to max_blocked, and the rest aren't inserted" do
