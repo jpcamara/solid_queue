@@ -119,7 +119,8 @@ module SolidQueue
         # Checked before taking the key's lock, so enqueues on a busy key don't
         # wait for it only to be discarded.
         def blocked_queue_full?
-          discards_before_locking? && concurrency_max_blocked.present? && !concurrency_on_conflict.discard? && full_with_blocked?
+          discards_before_locking? && concurrency_max_blocked.present? && !concurrency_on_conflict.discard? &&
+            self.class.database_adapter.full_with_blocked?(concurrency_key, concurrency_max_blocked) { |slot_checked = false| full_with_blocked?(slot_checked) }
         end
 
         # PostgreSQL only: the shared lock would also lock gaps in MySQL, and SQLite has no row locks
@@ -132,12 +133,13 @@ module SolidQueue
         # once the transaction enqueuing it commits. So it takes a shared lock on
         # that blocked job, which other discarded jobs can hold at the same time
         # and which keeps the blocked job from being released until they commit.
-        def full_with_blocked?
+        def full_with_blocked?(slot_checked = false)
           no_slot = Semaphore.where(key: concurrency_key, value: ..0)
           if concurrency_max_blocked.positive?
             last_blocked = BlockedExecution.where(concurrency_key: concurrency_key).ordered.offset(concurrency_max_blocked - 1).limit(1)
-            BlockedExecution.where(id: last_blocked.select(:id)).where(no_slot.arel.exists)
-              .lock("FOR SHARE SKIP LOCKED").pick(:id).present?.tap { |full| release_blocked_job_when_unlocked if full }
+            last_blocked = BlockedExecution.where(id: last_blocked.select(:id))
+            last_blocked = last_blocked.where(no_slot.arel.exists) unless slot_checked
+            last_blocked.lock("FOR SHARE SKIP LOCKED").pick(:id).present?.tap { |full| release_blocked_job_when_unlocked if full }
           else
             no_slot.exists?
           end
@@ -167,7 +169,7 @@ module SolidQueue
           return BlockedExecution.create_or_find_by!(job: self) unless concurrency_max_blocked
 
           transaction do
-            Semaphore.lock.find_by(key: concurrency_key)
+            self.class.database_adapter.lock_concurrency_key(concurrency_key) { Semaphore.lock.find_by(key: concurrency_key) }
 
             if BlockedExecution.where(concurrency_key: concurrency_key).count < concurrency_max_blocked
               BlockedExecution.create_or_find_by!(job: self)

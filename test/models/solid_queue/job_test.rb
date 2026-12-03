@@ -193,14 +193,15 @@ class SolidQueue::JobTest < ActiveSupport::TestCase
     BoundedBlockedJob.perform_later(@result, name: "ready")
     BoundedBlockedJob.perform_later(@result, name: "blocked")
 
-    SolidQueue::Semaphore.stubs(:wait).raises("took a slot")
-    SolidQueue::Semaphore.stubs(:lock).raises("locked the key")
+    adapter = SolidQueue::Job.database_adapter
+    adapter.stubs(:take_slot).raises("took a slot")
+    adapter.stubs(:lock_concurrency_key).raises("locked the key")
     assert_job_counts do
       BoundedBlockedJob.perform_later(@result, name: "discarded")
     end
   ensure
-    SolidQueue::Semaphore.unstub(:wait)
-    SolidQueue::Semaphore.unstub(:lock)
+    adapter&.unstub(:take_slot)
+    adapter&.unstub(:lock_concurrency_key)
   end
 
   test "transactions discarding jobs over max_blocked don't wait for each other" do
@@ -258,7 +259,7 @@ class SolidQueue::JobTest < ActiveSupport::TestCase
 
     # The semaphore expires and maintenance deletes it, freeing the slot while the blocked job is still waiting
     travel 1.day do
-      SolidQueue::Semaphore.expired.in_batches(of: 100, &:delete_all)
+      SolidQueue::Semaphore.delete_expired(100)
 
       assert_ready do
         BoundedBlockedJob.perform_later(@result, name: "takes the free slot")

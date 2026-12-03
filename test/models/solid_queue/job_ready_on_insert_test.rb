@@ -261,7 +261,8 @@ class SolidQueue::JobReadyOnInsertTest < ActiveSupport::TestCase
   test "a capped job finding max_blocked jobs blocked once its key is locked isn't inserted" do
     2.times { CappedJob.perform_later("key") }
     # As if they were blocked after the check for a full key, and before the lock
-    SolidQueue::Job.any_instance.stubs(:full_with_blocked?).returns(false)
+    adapter = SolidQueue::Job.database_adapter
+    adapter.stubs(:full_with_blocked?).returns(false)
 
     job, created = CappedJob.new("key"), nil
     statements = capturing_statements do
@@ -283,7 +284,7 @@ class SolidQueue::JobReadyOnInsertTest < ActiveSupport::TestCase
     end
     assert_equal [ nil, true ], set.map(&:successfully_enqueued?)
   ensure
-    SolidQueue::Job.any_instance.unstub(:full_with_blocked?)
+    adapter&.unstub(:full_with_blocked?)
   end
 
   test "capped jobs enqueued at once, alone and together, on a new key keep max_blocked" do

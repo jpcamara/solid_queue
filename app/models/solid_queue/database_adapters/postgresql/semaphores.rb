@@ -7,6 +7,12 @@ module SolidQueue
       # semaphores table. Arguments are SQL binds or expressions.
       module Semaphores
         private
+          # The block's statement locks the rows it needs; the jobs' batches are
+          # locked first, as other enqueues lock them
+          def with_slots_locked(connection, keys, batches_of: [])
+            yield
+          end
+
           # In statements of their own, so the next one counts what the last
           # holder committed. A missing semaphore is created with every slot free,
           # so there's a row to lock.

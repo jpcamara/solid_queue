@@ -161,13 +161,25 @@ class SolidQueue::JobDispatchLimitedTest < ActiveSupport::TestCase
       SolidQueue::ScheduledExecution.update_all(scheduled_at: 1.minute.ago)
     end
 
+    def semaphore_log?
+      SolidQueue::Job.database_adapter.is_a?(SolidQueue::DatabaseAdapters::PostgresqlWithSemaphoreLog)
+    end
+
     def semaphore_values(*keys)
-      keys.map { |key| SolidQueue::Semaphore.find_by!(key: key).value }
+      if semaphore_log?
+        keys.map { |key| SolidQueue::Record.connection.select_value("SELECT value FROM solid_queue_semaphore_log WHERE key = #{SolidQueue::Record.connection.quote(key)} ORDER BY id DESC LIMIT 1") }
+      else
+        keys.map { |key| SolidQueue::Semaphore.find_by!(key: key).value }
+      end
     end
 
     def expire_semaphores
-      SolidQueue::Semaphore.update_all(expires_at: 1.minute.ago)
-      SolidQueue::Semaphore.expired.in_batches(of: 10, &:delete_all)
+      if semaphore_log?
+        SolidQueue::Record.connection.execute("UPDATE solid_queue_semaphore_log SET expires_at = now() - interval '1 minute'")
+      else
+        SolidQueue::Semaphore.update_all(expires_at: 1.minute.ago)
+      end
+      SolidQueue::Semaphore.delete_expired(10)
     end
 
     def postgresql?

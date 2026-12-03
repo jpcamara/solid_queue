@@ -1,0 +1,185 @@
+# frozen_string_literal: true
+
+module SolidQueue
+  module DatabaseAdapters
+    class Postgresql
+      # Semaphores in an insert-only log: taking or giving back a slot inserts
+      # a row, and a key's semaphore is its newest unexpired row. Updating a
+      # row per key leaves dead versions that every lookup walks while vacuum
+      # is held back; here the newest row is the first index entry read.
+      #
+      # Callers on a key take turns through a transaction-level advisory lock,
+      # taken in its own statement, so under READ COMMITTED the next statement
+      # sees what the last holder committed.
+      module SemaphoreLog
+        LOG = "solid_queue_semaphore_log"
+
+        def take_slot(job)
+          Semaphore.with_connection do |connection|
+            with_slots_locked(connection, [ job.concurrency_key ]) do
+              binds, bind = binder
+              sql = take_slot_sql(key: bind.(job.concurrency_key, :key), limit: bind.(job.concurrency_limit, :value),
+                expires_at: bind.(job.concurrency_duration.from_now, :expires_at), now: bind.(Time.current, :created_at))
+              connection.exec_query(sql, "#{Semaphore.name} Wait", binds).rows.dig(0, 0)
+            end
+          end
+        end
+
+        def give_back_slot(job)
+          Semaphore.with_connection do |connection|
+            with_slots_locked(connection, [ job.concurrency_key ]) do
+              binds, bind = binder
+              sql = give_back_slot_sql(key: bind.(job.concurrency_key, :key), semaphore_id: bind.(job.acquired_semaphore_id, :id),
+                limit: bind.(job.acquired_concurrency_limit || job.concurrency_limit, :value), expires_at: bind.(job.concurrency_duration.from_now, :expires_at),
+                now: bind.(Time.current, :created_at), handed_over: "false")
+              connection.exec_query(sql, "#{Semaphore.name} Signal", binds).rows.any?
+            end
+          end
+        end
+
+        def keys_with_free_slots(keys)
+          return [] if keys.empty?
+
+          Semaphore.with_connection do |connection|
+            connection.select_values(<<~SQL.squish, "#{Semaphore.name} Free", [ json_bind(keys), time_bind(Time.current) ])
+              SELECT keys.key FROM json_array_elements_text($1::json) AS keys(key)
+              LEFT JOIN LATERAL (SELECT value, expires_at FROM #{LOG} WHERE key = keys.key ORDER BY id DESC LIMIT 1) newest ON true
+              WHERE newest.value IS NULL OR newest.expires_at <= $2 OR newest.value > 0
+            SQL
+          end
+        end
+
+        def lock_concurrency_key(key)
+          Semaphore.with_connection { |connection| with_slots_locked(connection, [ key ]) { } }
+        end
+
+        # The log is read first, then the block locks the last blocked job
+        def full_with_blocked?(key, count)
+          full = Semaphore.with_connection do |connection|
+            binds, bind = binder
+            key, offset = bind.(key, :key), bind.(count - 1, :value)
+            connection.select_value(<<~SQL.squish, "#{Semaphore.name} Full", binds).present?
+              SELECT 1 FROM #{current_semaphore_sql(key, bind.(Time.current, :created_at))} current
+              WHERE current.value <= 0 AND (#{offset} < 0 OR EXISTS (
+                SELECT 1 FROM #{BlockedExecution.quoted_table_name} WHERE concurrency_key = #{key} LIMIT 1 OFFSET GREATEST(#{offset}, 0)
+              ))
+            SQL
+          end
+
+          full && (count.zero? || yield(true))
+        end
+
+        # Deletes the rows that newer ones replaced or that expired. Each batch
+        # starts where the last one ended.
+        def expire_semaphores(batch_size)
+          Semaphore.with_connection do |connection|
+            from, now = 0, Time.current
+            loop do
+              deleted = connection.exec_query(<<~SQL.squish, "#{Semaphore.name} Clear", [ id_bind(from), time_bind(now), id_bind(batch_size) ]).rows.flatten
+                DELETE FROM #{LOG} WHERE id IN (
+                  SELECT id FROM #{LOG} old WHERE id > $1
+                    AND (expires_at <= $2 OR EXISTS (SELECT 1 FROM #{LOG} newer WHERE newer.key = old.key AND newer.id > old.id))
+                  ORDER BY id LIMIT $3
+                )
+                RETURNING id
+              SQL
+              break if deleted.size < batch_size
+
+              from = deleted.max
+            end
+          end
+        end
+
+        private
+          # Runs the block in a transaction holding the keys' advisory locks,
+          # taken in byte order after the jobs' batches, as other enqueues do.
+          def with_slots_locked(connection, keys, batches_of: [])
+            return yield if keys.empty?
+
+            connection.transaction do
+              lock_batches(connection, batches_of)
+              # In a subquery, so the locks' void results aren't returned
+              isolation = connection.select_values(<<~SQL.squish, "#{Semaphore.name} Lock", [ json_bind(keys.uniq) ]).first
+                SELECT current_setting('transaction_isolation') FROM (
+                  SELECT pg_advisory_xact_lock(hashtextextended('#{LOG}/' || key, 0))
+                  FROM json_array_elements_text($1::json) AS keys(key) ORDER BY key COLLATE "C"
+                ) locks
+              SQL
+              unless isolation == "read committed"
+                raise ActiveRecord::TransactionIsolationError, "Solid Queue's semaphore log needs READ COMMITTED, not #{isolation.upcase}"
+              end
+
+              yield
+            end
+          end
+
+          # with_slots_locked has locked the key already
+          def lock_semaphore_first(connection, job)
+          end
+
+          # The key's semaphore: its newest row, unless it has expired
+          def current_semaphore_sql(key, now)
+            "(SELECT * FROM (SELECT semaphore_id, value, expires_at FROM #{LOG} WHERE key = #{key} ORDER BY id DESC LIMIT 1) newest WHERE expires_at > #{now})"
+          end
+
+          # Creating the semaphore takes a slot even with a limit of 0, as Semaphore.wait does
+          def take_slot_sql(key:, limit:, expires_at:, now:, condition: nil)
+            <<~SQL
+              INSERT INTO #{LOG} (id, key, semaphore_id, value, expires_at, created_at)
+              SELECT fresh.id, #{key}, COALESCE(current.semaphore_id, fresh.id), COALESCE(current.value, #{limit}) - 1, #{expires_at}, #{now}
+              FROM (SELECT nextval('#{LOG}_id_seq') AS id) fresh LEFT JOIN #{current_semaphore_sql(key, now)} current ON true
+              WHERE (current.semaphore_id IS NULL OR current.value > 0) #{"AND #{condition}" if condition}
+              RETURNING semaphore_id AS id
+            SQL
+          end
+
+          # A null semaphore_id, for jobs that didn't record theirs, matches any
+          def hold_semaphore_sql(semaphore_id:, key:, now:)
+            "SELECT semaphore_id AS id FROM #{current_semaphore_sql(key, now)} current WHERE (#{semaphore_id} IS NULL OR semaphore_id = #{semaphore_id}) AND value >= 0"
+          end
+
+          def give_back_slot_sql(semaphore_id:, key:, limit:, expires_at:, now:, handed_over:)
+            <<~SQL
+              INSERT INTO #{LOG} (key, semaphore_id, value, expires_at, created_at)
+              SELECT #{key}, semaphore_id, value + CASE WHEN #{handed_over} THEN 0 ELSE 1 END, #{expires_at}, #{now}
+              FROM #{current_semaphore_sql(key, now)} current
+              WHERE (#{semaphore_id} IS NULL OR semaphore_id = #{semaphore_id}) AND value < #{limit}
+              RETURNING semaphore_id AS id
+            SQL
+          end
+
+          def take_slots_for_all(connection, wanted, now)
+            with_slots_locked(connection, wanted.map { |w| w[:key] }) do
+              connection.exec_query(<<~SQL.squish, "#{Semaphore.name} Wait All", [ json_bind(wanted), time_bind(now) ]).rows.to_h { |key, semaphore_id, taken| [ key, [ semaphore_id, taken ] ] }
+                WITH wanted AS (
+                  SELECT * FROM json_to_recordset($1::json) AS wanted(key varchar, n integer, "limit" integer, expires_at timestamp)
+                ), taking AS (
+                  SELECT wanted.*, nextval('#{LOG}_id_seq') AS id, current.semaphore_id, current.value,
+                    CASE WHEN current.semaphore_id IS NULL THEN LEAST(wanted.n, wanted."limit") ELSE LEAST(wanted.n, GREATEST(current.value, 0)) END AS taken
+                  FROM wanted LEFT JOIN LATERAL #{current_semaphore_sql("wanted.key", "$2")} current ON true
+                ), inserted AS (
+                  INSERT INTO #{LOG} (id, key, semaphore_id, value, expires_at, created_at)
+                  SELECT id, key, COALESCE(semaphore_id, id), COALESCE(value, "limit") - taken, expires_at, $2
+                  FROM taking WHERE semaphore_id IS NULL OR taken > 0
+                )
+                SELECT key, COALESCE(semaphore_id, id), taken FROM taking
+              SQL
+            end
+          end
+
+          def binder
+            binds = []
+            bind = ->(value, attribute) do
+              binds << ActiveRecord::Relation::QueryAttribute.new(attribute.to_s, value, Semaphore.type_for_attribute(attribute))
+              "CAST($#{binds.size} AS #{Semaphore.columns_hash[attribute.to_s].sql_type})"
+            end
+            [ binds, bind ]
+          end
+
+          def id_bind(id)
+            ActiveRecord::Relation::QueryAttribute.new("id", id, ActiveRecord::Type::Integer.new(limit: 8))
+          end
+      end
+    end
+  end
+end
