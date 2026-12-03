@@ -53,8 +53,9 @@ module SolidQueue
           Semaphore.with_connection { |connection| with_slots_locked(connection, [ key ]) { } }
         end
 
+        # The log is read first, then the block locks the last blocked job
         def full_with_blocked?(key, count)
-          Semaphore.with_connection do |connection|
+          full = Semaphore.with_connection do |connection|
             binds, bind = binder
             key, offset = bind.(key, :key), bind.(count - 1, :value)
             connection.select_value(<<~SQL.squish, "#{Semaphore.name} Full", binds).present?
@@ -64,6 +65,8 @@ module SolidQueue
               ))
             SQL
           end
+
+          full && (count.zero? || yield(true))
         end
 
         # Deletes the rows that newer ones replaced or that expired. Each batch

@@ -54,7 +54,8 @@ module SolidQueue
       end
 
       # The block returns whether the key has no slot free and count jobs
-      # blocked
+      # blocked, and locks the last of them. Given true, it leaves out the
+      # check for a free slot.
       def full_with_blocked?(key, count)
         yield
       end
