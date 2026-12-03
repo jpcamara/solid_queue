@@ -24,9 +24,15 @@ module SolidQueue
         Array(concurrency_keys).count { |concurrency_key| release_one(concurrency_key) }
       end
 
-      # Releases one blocked execution for each of the keys that has a slot free
+      # Releases one blocked execution for each of the keys that has a slot free. It locks each key
+      # before its blocked execution, so it isn't holding the blocked execution while it waits for the key.
       def release_releasable(concurrency_keys)
-        release_many releasable(concurrency_keys)
+        releasable(concurrency_keys).count do |concurrency_key|
+          transaction do
+            Semaphore.lock.find_by(key: concurrency_key)
+            releasable([ concurrency_key ]).any? && release_one(concurrency_key)
+          end
+        end
       end
 
       def release_one(concurrency_key)
