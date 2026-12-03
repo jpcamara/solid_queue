@@ -57,6 +57,11 @@ module SolidQueue
         job_class ? job_class.concurrency_duration : SolidQueue.default_concurrency_control_period
       end
 
+      # nil for no cap
+      def concurrency_max_blocked
+        job_class&.concurrency_max_blocked
+      end
+
       # The semaphore the job got its concurrency slot from
       def acquired_semaphore_id
         concurrency_lock&.dig("semaphore_id")
@@ -73,6 +78,10 @@ module SolidQueue
 
       def blocked?
         blocked_execution.present?
+      end
+
+      def discardable_on_enqueue?
+        due? && blocked_queue_full?
       end
 
       def job_class
@@ -107,6 +116,45 @@ module SolidQueue
           arguments[CONCURRENCY_LOCK_KEY]
         end
 
+        # Checked before taking the key's lock, so enqueues on a busy key don't
+        # wait for it only to be discarded.
+        def blocked_queue_full?
+          discards_before_locking? && concurrency_max_blocked.present? && !concurrency_on_conflict.discard? && full_with_blocked?
+        end
+
+        # PostgreSQL only: the shared lock would also lock gaps in MySQL, and SQLite has no row locks
+        def discards_before_locking?
+          concurrency_limited? && SolidQueue.use_skip_locked && self.class.respond_to?(:current_transaction) &&
+            self.class.with_connection { |connection| connection.adapter_name == "PostgreSQL" }
+        end
+
+        # The discarded job counts on the last blocked one to run in its place,
+        # once the transaction enqueuing it commits. So it takes a shared lock on
+        # that blocked job, which other discarded jobs can hold at the same time
+        # and which keeps the blocked job from being released until they commit.
+        def full_with_blocked?
+          no_slot = Semaphore.where(key: concurrency_key, value: ..0)
+          if concurrency_max_blocked.positive?
+            last_blocked = BlockedExecution.where(concurrency_key: concurrency_key).ordered.offset(concurrency_max_blocked - 1).limit(1)
+            BlockedExecution.where(id: last_blocked.select(:id)).where(no_slot.arel.exists)
+              .lock("FOR SHARE SKIP LOCKED").pick(:id).present?.tap { |full| release_blocked_job_when_unlocked if full }
+          else
+            no_slot.exists?
+          end
+        end
+
+        # A job that finishes while the blocked job is locked can't release it,
+        # so it's released here if a slot is free by then
+        def release_blocked_job_when_unlocked
+          key = concurrency_key
+          release = -> { BlockedExecution.release_releasable([ key ]) }
+
+          self.class.current_transaction.then do |transaction|
+            transaction.after_commit(&release)
+            transaction.after_rollback(&release)
+          end
+        end
+
         def handle_concurrency_conflict
           if concurrency_on_conflict.discard?
             destroy
@@ -116,7 +164,17 @@ module SolidQueue
         end
 
         def block
-          BlockedExecution.create_or_find_by!(job: self)
+          return BlockedExecution.create_or_find_by!(job: self) unless concurrency_max_blocked
+
+          transaction do
+            Semaphore.lock.find_by(key: concurrency_key)
+
+            if BlockedExecution.where(concurrency_key: concurrency_key).count < concurrency_max_blocked
+              BlockedExecution.create_or_find_by!(job: self)
+            else
+              destroy
+            end
+          end
         end
 
         def execution
