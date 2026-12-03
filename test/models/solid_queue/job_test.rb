@@ -188,6 +188,8 @@ class SolidQueue::JobTest < ActiveSupport::TestCase
   end
 
   test "discard jobs over max_blocked without taking a slot or locking the key" do
+    skip_unless_discarding_before_locking
+
     BoundedBlockedJob.perform_later(@result, name: "ready")
     BoundedBlockedJob.perform_later(@result, name: "blocked")
 
@@ -200,6 +202,49 @@ class SolidQueue::JobTest < ActiveSupport::TestCase
   ensure
     adapter&.unstub(:take_slot)
     adapter&.unstub(:lock_concurrency_key)
+  end
+
+  test "transactions discarding jobs over max_blocked don't wait for each other" do
+    skip_unless_discarding_before_locking
+
+    BoundedBlockedJob.perform_later(@result, name: "ready")
+    BoundedBlockedJob.perform_later(@result, name: "blocked")
+
+    finish = 2.times.map { in_open_transaction { enqueue_now BoundedBlockedJob.new(@result, name: "discarded") } }
+    assert_equal 2, SolidQueue::Job.count
+  ensure
+    finish&.each { |transaction| transaction.call(:commit) }
+  end
+
+  test "the blocked job a discarded one counts on is released after the discarding transaction ends" do
+    skip_unless_discarding_before_locking
+
+    %i[ commit rollback ].each do |outcome|
+      running = SolidQueue::Job.find(BoundedBlockedJob.perform_later(@result, name: "ready").provider_job_id)
+      blocked = SolidQueue::Job.find(BoundedBlockedJob.perform_later(@result, name: "blocked").provider_job_id)
+      finish = in_open_transaction { enqueue_now BoundedBlockedJob.new(@result, name: "discarded") }
+
+      # The running job finishes. The blocked one waits for the open transaction
+      running.unblock_next_blocked_job
+      assert blocked.reload.blocked?, outcome
+
+      finish.call(outcome)
+      assert blocked.reload.ready?, outcome
+    ensure
+      finish&.call(outcome)
+      SolidQueue::Job.destroy_all
+      SolidQueue::Semaphore.delete_all
+    end
+  end
+
+  test "the blocked job stays blocked after a discarding transaction commits if the slot is still taken" do
+    skip_unless_discarding_before_locking
+
+    BoundedBlockedJob.perform_later(@result, name: "ready")
+    blocked = SolidQueue::Job.find(BoundedBlockedJob.perform_later(@result, name: "blocked").provider_job_id)
+
+    in_open_transaction { enqueue_now BoundedBlockedJob.new(@result, name: "discarded") }.call(:commit)
+    assert blocked.reload.blocked?
   end
 
   test "max_blocked works with keys that look like SQL placeholders" do
@@ -566,6 +611,35 @@ class SolidQueue::JobTest < ActiveSupport::TestCase
     def assert_blocked(&block)
       assert_job_counts(blocked: 1, &block)
       assert SolidQueue::Job.last.blocked?
+    end
+
+    def skip_unless_discarding_before_locking
+      skip "only PostgreSQL, on Active Record 7.2 or later" unless SolidQueue::Record.connection.adapter_name == "PostgreSQL" && SolidQueue::Record.respond_to?(:current_transaction)
+    end
+
+    # Active Job 7.2 leaves enqueues made in a transaction for after its commit
+    def enqueue_now(active_job)
+      SolidQueue::Job.enqueue(active_job)
+    end
+
+    # Runs the block in a transaction on another connection and leaves it open.
+    # Returns a lambda that ends it, with :commit or :rollback.
+    def in_open_transaction(&block)
+      opened, outcome = Queue.new, Queue.new
+      thread = Thread.new do
+        SolidQueue::Record.connection_pool.with_connection do
+          SolidQueue::Record.transaction do
+            block.call
+            opened << true
+            raise ActiveRecord::Rollback if outcome.pop == :rollback
+          end
+        end
+      ensure
+        opened << true
+      end
+      Timeout.timeout(5) { opened.pop }
+
+      ->(result) { outcome << result; thread.join }
     end
 
     def assert_job_counts(ready: 0, scheduled: 0, blocked: 0, &block)

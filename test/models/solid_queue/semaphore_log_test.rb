@@ -269,6 +269,20 @@ class SolidQueue::SemaphoreLogTest < ActiveSupport::TestCase
     assert_equal [ 0 ], log("semaphore log capped/a").map { |row| row["value"] }
   end
 
+  test "the blocked job a discarded one counts on is released after the discarding transaction ends" do
+    running, blocked = 2.times.map { enqueue(CappedJob, "a") }
+    finish = in_open_transaction { SolidQueue::Job.enqueue(CappedJob.new("a")) }
+
+    # The running job finishes. The blocked one waits for the open transaction
+    running.unblock_next_blocked_job
+    assert blocked.reload.blocked?
+
+    finish.call(:commit)
+    assert blocked.reload.ready?
+  ensure
+    finish&.call(:commit)
+  end
+
   test "a job over max_blocked takes the slot of a semaphore that expired" do
     2.times { enqueue(CappedJob, "a") }
 
@@ -388,6 +402,26 @@ class SolidQueue::SemaphoreLogTest < ActiveSupport::TestCase
     def wait_for(timeout: 5)
       deadline = Time.now + timeout
       sleep 0.01 until yield || Time.now > deadline
+    end
+
+    # Runs the block in a transaction on another connection and leaves it open.
+    # Returns a lambda that ends it, with :commit or :rollback.
+    def in_open_transaction(&block)
+      opened, outcome = Queue.new, Queue.new
+      thread = Thread.new do
+        SolidQueue::Record.connection_pool.with_connection do
+          SolidQueue::Record.transaction do
+            block.call
+            opened << true
+            raise ActiveRecord::Rollback if outcome.pop == :rollback
+          end
+        end
+      ensure
+        opened << true
+      end
+      Timeout.timeout(5) { opened.pop }
+
+      ->(result) { outcome << result; thread.join }
     end
 
     def capturing_statements(&block)
