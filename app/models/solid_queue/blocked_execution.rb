@@ -29,7 +29,7 @@ module SolidQueue
       def release_releasable(concurrency_keys)
         releasable(concurrency_keys).count do |concurrency_key|
           transaction do
-            Semaphore.lock.find_by(key: concurrency_key)
+            database_adapter.lock_concurrency_key(concurrency_key) { Semaphore.lock.find_by(key: concurrency_key) }
             releasable([ concurrency_key ]).any? && release_one(concurrency_key)
           end
         end
