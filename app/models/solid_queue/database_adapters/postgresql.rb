@@ -3,7 +3,7 @@
 module SolidQueue
   module DatabaseAdapters
     class Postgresql < Base
-      include Enqueuing, BulkEnqueuing, Claiming, Finishing, Releasing, Unblocking
+      include Enqueuing, BulkEnqueuing, Dispatching, Claiming, Finishing, Releasing, Unblocking
       include Semaphores
       include Autocommit
       include ClaimCursors

@@ -14,6 +14,12 @@ module SolidQueue
         yield
       end
 
+      # Makes due limited jobs ready, or blocks or discards them, taking their
+      # slots. The block does it one job at a time.
+      def dispatch_limited(jobs)
+        yield jobs
+      end
+
       # The block makes the blocked job ready if it gets a concurrency slot
       def release(blocked_execution)
         yield

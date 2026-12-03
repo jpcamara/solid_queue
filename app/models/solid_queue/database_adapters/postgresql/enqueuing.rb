@@ -6,7 +6,8 @@ module SolidQueue
       module Enqueuing
         # Inserts a due job with its ready execution in one statement, which
         # also counts it into its batch and takes its concurrency slot, if any.
-        # A job over its max_blocked isn't inserted.
+        # A job that would be discarded, without a slot or over its
+        # max_blocked, isn't inserted.
         #
         # When the statement is the save's only write, it runs without BEGIN and
         # COMMIT: Active Record begins a transaction lazily, so one that nothing
@@ -15,7 +16,7 @@ module SolidQueue
           return super unless insertable_ready?(job, connection)
 
           returned = insert_ready(job, connection, values, Array(returning))
-          counted = job.concurrency_max_blocked ? returned.pop : returned
+          counted = discardable_in_statement?(job) ? returned.pop : returned
           raise Batch::AlreadyFinished, "Can't add jobs into an already finished batch" unless counted
           raise Job::ReadyOnInsert::Discarded if returned.first.nil?
 
@@ -70,8 +71,10 @@ module SolidQueue
               ctes << "semaphore AS (#{take_slot_sql(key:, limit:, expires_at:, now:, condition: inserted_if)})"
               ready_if = "WHERE EXISTS (SELECT 1 FROM semaphore)"
 
+              if job.concurrency_on_conflict.discard?
+                insertable_if = "EXISTS (SELECT 1 FROM semaphore)"
               # The key is locked before the statement starts
-              if job.concurrency_max_blocked
+              elsif job.concurrency_max_blocked
                 max_blocked = bind.(job.concurrency_max_blocked, Semaphore, :value)
                 insertable_if = "(EXISTS (SELECT 1 FROM semaphore) OR (#{max_blocked} > 0 AND NOT EXISTS (
                   SELECT 1 FROM #{BlockedExecution.quoted_table_name} WHERE concurrency_key = #{key} OFFSET GREATEST(#{max_blocked} - 1, 0) LIMIT 1
@@ -116,7 +119,7 @@ module SolidQueue
 
             # Returns a row either way, ending with whether it was counted into its
             # batch
-            sql = if job.concurrency_max_blocked
+            sql = if discardable_in_statement?(job)
               "WITH #{ctes.join(", ")} SELECT #{returned.join(", ")}, #{job.batched? ? "EXISTS (SELECT 1 FROM batch)" : "true"} FROM (SELECT) one LEFT JOIN job ON true".squish
             else
               "WITH #{ctes.join(", ")} SELECT #{returned.join(", ")} FROM job".squish
@@ -125,7 +128,7 @@ module SolidQueue
             # select_all doesn't clear the query cache, as a write would
             ActiveRecord::Base.clear_query_caches_for_current_thread if connection.pool.dirties_query_cache
 
-            lock_semaphore_first(connection, job) if job.concurrency_max_blocked
+            lock_semaphore_first(connection, job) if capped?(job)
             # Not once locking the key has run a statement in the transaction
             eligible = job.saving_in_own_transaction? && connection.open_transactions == 1 &&
               !connection.current_transaction.materialized? && !connection.current_transaction.isolation_level &&
@@ -141,8 +144,17 @@ module SolidQueue
           def insertable_ready?(job, connection)
             !connection.preventing_writes? && connection.use_insert_returning? && connection.respond_to?(:internal_exec_query) &&
               job.due? &&
-              (!job.concurrency_limited? || (job.job_class.present? && !job.concurrency_on_conflict.discard? &&
-                (!job.concurrency_max_blocked || job.concurrency_limit >= 1) && slot_recordable_in_arguments?(job)))
+              (!job.concurrency_limited? || (job.job_class.present? &&
+                (!capped?(job) || job.concurrency_limit >= 1) && slot_recordable_in_arguments?(job)))
+          end
+
+          # One that discards on conflict has no blocked jobs to count
+          def capped?(job)
+            job.concurrency_max_blocked && !job.concurrency_on_conflict.discard?
+          end
+
+          def discardable_in_statement?(job)
+            job.concurrency_limited? && (job.concurrency_on_conflict.discard? || job.concurrency_max_blocked)
           end
 
           # The slot's entry goes before the arguments' first key
