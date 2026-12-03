@@ -6,6 +6,9 @@ module SolidQueue
 
     scope :orphaned, -> { where.missing(:process) }
 
+    # Finishes successful executions in groups, except concurrency-limited ones
+    attr_accessor :finisher
+
     class Result < Struct.new(:success, :error)
       def success?
         success
@@ -35,6 +38,13 @@ module SolidQueue
             payload[:size] = claimed.size
             payload[:claimed_job_ids] = claimed.map(&:job_id)
           end
+        end
+      end
+
+      # Finishes them together, for a worker's finisher
+      def finish_all(claimed_executions)
+        database_adapter.finish_all(claimed_executions) do
+          transaction { claimed_executions.each(&:finish) }
         end
       end
 
@@ -78,11 +88,18 @@ module SolidQueue
       result = execute
 
       if result.success?
-        finalizing { finished }
+        # A limited job's slot is given to the next job at once
+        if finisher && !job.concurrency_limited? then finisher.finish(self)
+        else finish
+        end
       else
         finalizing { failed_with(result.error) }
         raise result.error
       end
+    end
+
+    def finish
+      finalizing { finished }
     end
 
     def release

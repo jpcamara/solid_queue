@@ -150,7 +150,7 @@ class SolidQueue::ClaimedExecutionFinishInOneStatementTest < ActiveSupport::Test
   test "a statement that fails leaves the claim, and raises FinalizationError" do
     claimed_execution = claim(AddToBufferJob.perform_later(1))
     skip unless postgresql?
-    SolidQueue::Record.database_adapter.stubs(:delete_claim_and_finish_job).raises(ActiveRecord::StatementInvalid.new("transient DB glitch"))
+    SolidQueue::Record.database_adapter.stubs(:delete_claims_and_finish_jobs).raises(ActiveRecord::StatementInvalid.new("transient DB glitch"))
 
     assert_raises(SolidQueue::ClaimedExecution::FinalizationError) { claimed_execution.perform }
 
@@ -184,6 +184,30 @@ class SolidQueue::ClaimedExecutionFinishInOneStatementTest < ActiveSupport::Test
       assert_operator before, :>=, 1
       assert_equal before, prepared.()
     end
+  end
+
+  test "a group is finished in one statement, leaving any claim gone meanwhile" do
+    claimed = 3.times.map { |i| claim(AddToBufferJob.perform_later(i)) }
+    gone = claimed.second
+    elsewhere { SolidQueue::ClaimedExecution.where(id: gone.id).delete_all }
+
+    statements = capturing_statements { SolidQueue::ClaimedExecution.finish_all(claimed) }
+
+    assert_empty SolidQueue::ClaimedExecution.where(id: claimed.map(&:id))
+    assert_equal [ claimed.first.job_id, claimed.third.job_id ].sort, SolidQueue::Job.finished.pluck(:id).sort
+    assert [ claimed.first, claimed.third ].all? { |claimed_execution| claimed_execution.job.finished? && !claimed_execution.job.changed? }
+    assert_not gone.job.finished?
+    assert_equal [ "BEGIN", "WITH", "COMMIT" ], verbs(statements), statements if postgresql?
+  end
+
+  test "a group with a batched job is finished as in Base" do
+    claimed = [ claim(AddToBufferJob.perform_later(1)) ]
+    SolidQueue::Batch.enqueue { AddToBufferJob.perform_later(2) }
+    claimed << claim_job(SolidQueue::Job.last)
+
+    assert_no_one_statement_finish { SolidQueue::ClaimedExecution.finish_all(claimed) }
+    assert_equal claimed.map(&:job_id).sort, SolidQueue::Job.finished.pluck(:id).sort
+    assert_empty SolidQueue::ClaimedExecution.all
   end
 
   private

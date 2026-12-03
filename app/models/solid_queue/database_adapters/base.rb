@@ -14,6 +14,11 @@ module SolidQueue
       def finish(claimed_execution)
         yield
       end
+
+      # The block finishes each in one transaction
+      def finish_all(claimed_executions)
+        yield
+      end
     end
   end
 end
