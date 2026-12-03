@@ -24,6 +24,17 @@ module SolidQueue
         Array(concurrency_keys).count { |concurrency_key| release_one(concurrency_key) }
       end
 
+      # Releases one blocked execution for each of the keys that has a slot free. It locks each key
+      # before its blocked execution, so it isn't holding the blocked execution while it waits for the key.
+      def release_releasable(concurrency_keys)
+        releasable(concurrency_keys).count do |concurrency_key|
+          transaction do
+            database_adapter.lock_concurrency_key(concurrency_key) { Semaphore.lock.find_by(key: concurrency_key) }
+            releasable([ concurrency_key ]).any? && release_one(concurrency_key)
+          end
+        end
+      end
+
       def release_one(concurrency_key)
         transaction do
           if execution = ordered.where(concurrency_key: concurrency_key).limit(1)
@@ -36,26 +47,30 @@ module SolidQueue
 
       private
         def releasable(concurrency_keys)
-          semaphores = Semaphore.where(key: concurrency_keys).pluck(:key, :value).to_h
+          database_adapter.keys_with_free_slots(concurrency_keys) do
+            semaphores = Semaphore.where(key: concurrency_keys).pluck(:key, :value).to_h
 
-          # Concurrency keys without semaphore + concurrency keys with open semaphore
-          (concurrency_keys - semaphores.keys) | semaphores.select { |_key, value| value > 0 }.keys
+            # Concurrency keys without semaphore + concurrency keys with open semaphore
+            (concurrency_keys - semaphores.keys) | semaphores.select { |_key, value| value > 0 }.keys
+          end
         end
     end
 
     def release
-      SolidQueue.instrument(:release_blocked, job_id: job.id, concurrency_key: concurrency_key, released: false) do |payload|
-        transaction do
-          if job.job_class.nil?
-            job.failed_with(Job::ClassMissingError.for(job))
-            destroy!
+      self.class.database_adapter.release(self) do
+        SolidQueue.instrument(:release_blocked, job_id: job.id, concurrency_key: concurrency_key, released: false) do |payload|
+          transaction do
+            if job.job_class.nil?
+              job.failed_with(Job::ClassMissingError.for(job))
+              destroy!
 
-            payload[:failed] = true
-          elsif job.acquire_concurrency_lock
-            promote_to_ready
-            destroy!
+              payload[:failed] = true
+            elsif job.acquire_concurrency_lock
+              promote_to_ready
+              destroy!
 
-            payload[:released] = true
+              payload[:released] = true
+            end
           end
         end
       end
@@ -67,7 +82,7 @@ module SolidQueue
       end
 
       def promote_to_ready
-        ReadyExecution.create!(ready_attributes)
+        self.class.database_adapter.make_ready([ job ]) { ReadyExecution.create!(ready_attributes) }
       end
 
       def ready_attributes

@@ -29,14 +29,14 @@ module SolidQueue
           with_concurrency_limits, without_concurrency_limits = jobs.partition(&:concurrency_limited?)
 
           dispatch_all_at_once(without_concurrency_limits)
-          dispatch_all_one_by_one(with_concurrency_limits)
+          database_adapter.dispatch_limited(with_concurrency_limits) { |jobs| dispatch_all_one_by_one(jobs) } if with_concurrency_limits.any?
 
           successfully_dispatched(jobs)
         end
 
         private
           def dispatch_all_at_once(jobs)
-            ReadyExecution.create_all_from_jobs jobs
+            database_adapter.make_ready(jobs) { ReadyExecution.create_all_from_jobs jobs }
           end
 
           # Each job acquires its concurrency lock here, and holds it until the
@@ -73,7 +73,8 @@ module SolidQueue
       end
 
       def dispatch
-        if acquire_concurrency_lock then ready
+        if blocked_queue_full? then destroy
+        elsif acquire_concurrency_lock then ready
         else
           handle_concurrency_conflict
         end
@@ -110,7 +111,7 @@ module SolidQueue
 
       private
         def ready
-          ReadyExecution.create_or_find_by!(job: self)
+          self.class.database_adapter.make_ready([ self ]) { self.class.database_adapter.create_execution(ReadyExecution, self) { ReadyExecution.create_or_find_by!(job: self) } }
         end
 
         def execution

@@ -29,6 +29,10 @@ module SolidQueue
   mattr_accessor :app_executor, :on_thread_error, :connects_to
 
   mattr_accessor :use_skip_locked, default: true
+  # See DatabaseAdapters::Postgresql::ClaimCursors
+  mattr_accessor :claim_cursors, default: false
+  mattr_accessor :claim_cursors_discovery_interval, default: 1.second
+  mattr_accessor :claim_cursors_full_discovery_interval, default: 10.seconds
 
   mattr_accessor :process_heartbeat_interval, default: 60.seconds
   mattr_accessor :process_alive_threshold, default: 5.minutes
@@ -44,6 +48,13 @@ module SolidQueue
   mattr_accessor :preserve_finished_jobs, default: true
   mattr_accessor :clear_finished_jobs_after, default: 1.day
   mattr_accessor :default_concurrency_control_period, default: 3.minutes
+
+  # See DatabaseAdapters::Postgresql::ScheduledDispatching
+  mattr_accessor :dispatch_cursors, default: false
+  mattr_accessor :dispatch_cursors_full_pass_interval, default: 10.seconds
+
+  # Replaces the adapter picked for the database
+  mattr_accessor :database_adapter
 
   mattr_reader :time_zone
 

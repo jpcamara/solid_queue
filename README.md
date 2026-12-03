@@ -24,6 +24,7 @@ Solid Queue can be used with SQL databases such as MySQL, PostgreSQL, or SQLite,
   - [Database configuration](#database-configuration)
   - [Other configuration settings](#other-configuration-settings)
   - [Validating the configuration](#validating-the-configuration)
+- [Claim cursors on PostgreSQL](#claim-cursors-on-postgresql)
 - [Lifecycle hooks](#lifecycle-hooks)
 - [Errors when enqueuing](#errors-when-enqueuing)
 - [Concurrency controls](#concurrency-controls)
@@ -288,7 +289,9 @@ Here's an overview of the different options:
   Check the sections below on [how queue order behaves combined with priorities](#queue-order-and-priorities), and [how the way you specify the queues per worker might affect performance](#queues-specification-and-performance).
 
 - `threads`: configures a worker to execute jobs in a thread pool of this size. By default, workers use `threads: 3`. Only workers have this setting, and it can't be combined with `fibers`.
-It is recommended to set this value less than or equal to the queue database's connection pool size minus 2, as each worker uses connections for polling and heartbeat and thread mode may use additional connections for job execution.
+It is recommended to set this value less than or equal to the queue database's connection pool size minus 3, as each worker uses connections for polling, heartbeat and finishing jobs, and thread mode may use additional connections for job execution.
+
+  A worker's threads hand the jobs they run successfully to a thread that finishes them, and jobs that finish close together are finished in one transaction. Concurrency-limited jobs are still finished by the thread that ran them, so their slots go to the next jobs at once. A job keeps its claim until it's finished, so if the worker dies before, the job is handled like the jobs it was running.
 - `fibers`: configures a worker to execute jobs as fibers on a single fiber reactor thread, with this value as the maximum number of in-flight jobs. It can't be combined with `threads`.
   Fiber workers require fiber-scoped isolated execution state. In Rails apps, set `config.active_support.isolation_level = :fiber` before using `fibers`. Solid Queue refuses to boot fiber workers when isolation remains thread-scoped. On Rails 7.2 and later, a practical starting point is usually `3-5` queue database connections per worker process rather than matching the `fibers` value, because ordinary Active Record query paths can release connections between non-blocking waits. On Rails 7.1, size the queue database pool more conservatively, as in-flight fiber jobs may still retain connections roughly in proportion to `fibers`.
 - `processes`: this is the number of worker processes that will be forked by the supervisor with the settings given. By default, this is `1`, just a single process. This setting is useful if you want to dedicate more than one CPU core to a queue or queues with the same configuration. Only workers have this setting. This works with both `threads` and `fibers` workers as long as the supervisor is running in the default `fork` mode. **Note**: this option is ignored only when the supervisor itself is [running in `async` mode](#fork-vs-async-mode).
@@ -455,6 +458,12 @@ There are several settings that control how Solid Queue works that you can set a
 - `preserve_finished_jobs`: whether to keep finished jobs in the `solid_queue_jobs` table—defaults to `true`.
 - `clear_finished_jobs_after`: period to keep finished jobs around, in case `preserve_finished_jobs` is true — defaults to 1 day. When installing Solid Queue, [a recurring job](#recurring-tasks) is automatically configured to clear finished jobs every hour on the 12th minute in batches. You can edit the `recurring.yml` configuration to change this as you see fit.
 - `default_concurrency_control_period`: the value to be used as the default for the `duration` parameter in [concurrency controls](#concurrency-controls). It defaults to 3 minutes.
+- `dispatch_cursors`: on PostgreSQL, whether the dispatcher remembers the last scheduled job it selected and seeks past it, instead of reading due jobs from the start of the index on every poll. Jobs dispatched earlier leave index entries behind until vacuum removes them, which it can't while an older transaction is open, on the primary or, with `hot_standby_feedback`, on a replica, so a poll from the start reads through all of them. A job that comes in behind the dispatcher's position (one committed late, one another dispatcher had locked, or one scheduled by a clock behind the dispatcher's) waits for the next poll from the start. `false` by default.
+- `dispatch_cursors_full_pass_interval`: with `dispatch_cursors`, how often the dispatcher reads due jobs from the start anyway — defaults to 10 seconds.
+- `claim_cursors`: whether to claim along [claim cursors](#claim-cursors-on-postgresql) on PostgreSQL—defaults to `false`. It has no effect on other databases.
+- `claim_cursors_discovery_interval`: how often each process runs a floored [discovery pass](#claim-cursors-on-postgresql) for each queue—defaults to 1 second.
+- `claim_cursors_full_discovery_interval`: how often each process runs a full [discovery pass](#claim-cursors-on-postgresql) for each queue—defaults to 10 seconds. `0` makes every discovery pass full.
+- `database_adapter`: an object that runs Solid Queue's database operations (enqueuing, making jobs ready, scheduling, claiming, finishing and releasing them) instead of the adapter Solid Queue picks for the database. It's meant for gems that keep jobs elsewhere, and should subclass `SolidQueue::DatabaseAdapters::Base`, overriding what they do differently. `nil` by default.
 
 ### Validating the configuration
 
@@ -472,6 +481,30 @@ Both commands validate the configuration for the current Rails environment. On s
 
 `bin/jobs check` accepts the same options as `bin/jobs start` (e.g. `--config_file`, `--recurring_schedule_file`, `--skip-recurring`). The rake task honors the same environment variables Solid Queue already uses: `SOLID_QUEUE_CONFIG`, `SOLID_QUEUE_RECURRING_SCHEDULE`, and `SOLID_QUEUE_SKIP_RECURRING`. To validate a specific environment's configuration, set `RAILS_ENV`, for example `RAILS_ENV=production bin/jobs check`.
 
+
+## Claim cursors on PostgreSQL
+
+A claim reads the polling index from its start, which is where claimed jobs leave their dead rows. Vacuum can't remove them while any older transaction is open, on the primary or, with `hot_standby_feedback`, on a replica, so every poll reads through more of them the longer that lasts.
+
+With `claim_cursors` on, each process remembers, for each queue, the `(priority, id)` position of the last job it claimed, and seeks past it in the index instead, across every priority. A seek that comes back empty keeps the position, so the next one finds new jobs, which get higher ids.
+
+A position isn't a lower bound for work: a claim below it can roll back, a row can get a lower id but commit after the position passed it, and a seek skips rows that other workers have locked at the time. So discovery passes that don't use the position run too:
+
+- A _floored_ pass every `claim_cursors_discovery_interval` (1 second). It looks only at rows above the _floor_, the highest id the process had seen before its last full pass, which every newly enqueued job is above. It reads up to 500 of them in `id` order, picks in `(priority, id)` order in memory, and claims its picks by id, so no plan reads the index from its start. It finds new work below the position, such as higher-priority jobs, and may set a missing position, but never moves one.
+- A _full_ pass every `claim_cursors_full_discovery_interval` (10 seconds, a little earlier for each process at random, so processes don't run it at once). It claims as without cursors, records the next floor, and is the only pass that reaches rows at or below the floor, and so the only one that moves the position anywhere.
+
+The dead rows are then read once per full interval instead of on every poll. In exchange, a row below the floor waits for the next full pass, and when more than 500 rows are above the floor, claims follow `(priority, id)` order only within those 500 until they're claimed or the next full pass. Within a priority, claims follow the order jobs became ready (`id`) instead of the order they were enqueued (`job_id`): a scheduled job coming due queues behind jobs of its priority already waiting.
+
+The seeks need indexes that end in `id`. To add them, concurrently, and turn cursors on:
+
+```bash
+bin/rails generate solid_queue:claim_cursors
+bin/rails db:migrate
+```
+
+```ruby
+config.solid_queue.claim_cursors = true
+```
 
 ## Lifecycle hooks
 
@@ -646,6 +679,29 @@ Or something similar to that depending on your setup. You can also assign a diff
 In addition, mixing concurrency controls with **bulk enqueuing** (Active Job's `perform_all_later`) has no benefit because concurrency-controlled jobs need to be enqueued one by one to ensure concurrency limits are respected, so you lose all the benefits of bulk enqueuing.
 
 When jobs that have concurrency controls and `on_conflict: :discard` are enqueued in bulk, the ones that fail to be enqueued and are discarded would have `successfully_enqueued` set to `false`. The total count of jobs enqueued returned by `perform_all_later` will exclude these jobs as expected.
+
+#### Semaphores in an insert-only log on PostgreSQL
+
+Every job with concurrency controls updates its key's row in `solid_queue_semaphores` when it takes a slot and again when it gives it back. Each update leaves a dead row version behind, which vacuum can't remove while any older transaction is open, on the primary or, with `hot_standby_feedback`, on a replica. A busy key then collects thousands of dead versions, and every lookup of it walks through them.
+
+On PostgreSQL, semaphores can be kept in a log instead, where taking or giving back a slot inserts a row. A key's semaphore is its newest row, found with one index lookup however many rows came before it, and callers on a key take turns through an advisory lock rather than a row lock. The dispatcher's concurrency maintenance deletes the rows that newer ones replaced; lookups never read them, so they cost space, not time, until vacuum removes them. To use it:
+
+```bash
+bin/rails generate solid_queue:semaphore_log
+bin/rails db:migrate
+```
+
+```ruby
+# config/initializers/solid_queue.rb
+SolidQueue.database_adapter = SolidQueue::DatabaseAdapters::PostgresqlWithSemaphoreLog.new
+```
+
+Things to know:
+- Jobs with concurrency controls must be enqueued in READ COMMITTED transactions, PostgreSQL's default. In a REPEATABLE READ or SERIALIZABLE transaction, taking a slot raises an error, since the transaction couldn't see the latest state.
+- Taking or giving back a slot locks the key in a statement of its own first, so it runs in a transaction: a job with concurrency controls is enqueued with BEGIN, the lock, the insert and COMMIT, instead of one statement.
+- A semaphore is gone as soon as it expires. With `solid_queue_semaphores`, an expired semaphore is deleted the next time the dispatcher's concurrency maintenance runs.
+- The log doesn't count slots taken from `solid_queue_semaphores` before you switch, so until those jobs finish, a key can have up to twice its limit running. Switch when no jobs with concurrency controls are running if that matters.
+- Jobs waiting for a slot are still kept in `solid_queue_blocked_executions`.
 
 ## Failed jobs and retries
 

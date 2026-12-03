@@ -13,15 +13,30 @@ module SolidQueue
 
     class << self
       def create_all_from_jobs(jobs)
+        # Update the counters first: inserting tracking rows takes a shared FK lock on
+        # the batch row, then incrementing can deadlock concurrent MySQL adders.
+        count_into_batches(jobs)
+
+        batched = jobs.select(&:batched?)
+        super batched if batched.any?
+      end
+
+      # Raises if a batch has finished
+      def count_into_batches(jobs)
         jobs.select(&:batched?).group_by(&:batch_id).each do |batch_id, jobs_in_batch|
-          # Update the counter first: inserting tracking rows takes a shared FK lock on
-          # the batch row, then incrementing can deadlock concurrent MySQL adders.
-          if attempt_to_update_total_jobs(batch_id, jobs_in_batch)
-            super jobs_in_batch
-          else
+          unless attempt_to_update_total_jobs(batch_id, jobs_in_batch)
             raise Batch::AlreadyFinished, "Can't add jobs into an already finished batch"
           end
         end
+      end
+
+      # A job that has executed before was already counted when it first joined
+      # the batch: retries keep their active_job_id and batch across re-enqueues.
+      # This might undercount jobs whose retries switch to another batch, but that
+      # should be a rare enough case. The counter is used only for report/info, so
+      # we favour simplicity here
+      def count_new_jobs_among(jobs)
+        jobs.reject { |job| job.arguments["executions"].to_i > 0 }.map(&:active_job_id).uniq.size
       end
 
       private
@@ -29,15 +44,6 @@ module SolidQueue
           new_jobs_count = count_new_jobs_among(jobs)
           updated = SolidQueue::Batch.where(id: batch_id).unfinished.update_all([ "total_jobs = total_jobs + ?", new_jobs_count ])
           updated > 0
-        end
-
-        # A job that has executed before was already counted when it first joined
-        # the batch: retries keep their active_job_id and batch across re-enqueues.
-        # This might undercount jobs whose retries switch to another batch, but that
-        # should be a rare enough case. The counter is used only for report/info, so
-        # we favour simplicity here
-        def count_new_jobs_among(jobs)
-          jobs.reject { |job| job.arguments["executions"].to_i > 0 }.map(&:active_job_id).uniq.size
         end
     end
 

@@ -18,6 +18,10 @@ module SolidQueue
         end
       end
 
+      def database_adapter
+        connection_pool.with_connection { |connection| DatabaseAdapters.for(connection) }
+      end
+
       def supports_insert_conflict_target?
         connection_pool.with_connection do |connection|
           connection.supports_insert_conflict_target?

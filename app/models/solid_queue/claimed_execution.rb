@@ -6,6 +6,9 @@ module SolidQueue
 
     scope :orphaned, -> { where.missing(:process) }
 
+    # Finishes successful executions in groups, except concurrency-limited ones
+    attr_accessor :finisher
+
     class Result < Struct.new(:success, :error)
       def success?
         success
@@ -24,17 +27,27 @@ module SolidQueue
     end
 
     class << self
-      def claiming(job_ids, process_id, &block)
+      # with_jobs loads the claims' jobs in the same query
+      def claiming(job_ids, process_id, with_jobs: false, &block)
         job_data = Array(job_ids).collect { |job_id| { job_id: job_id, process_id: process_id } }
 
         SolidQueue.instrument(:claim, process_id: process_id, job_ids: job_ids) do |payload|
           insert_all!(job_data)
-          where(job_id: job_ids, process_id: process_id).load.tap do |claimed|
+          claims = where(job_id: job_ids, process_id: process_id)
+          claims = claims.eager_load(:job) if with_jobs
+          claims.load.tap do |claimed|
             block.call(claimed)
 
             payload[:size] = claimed.size
             payload[:claimed_job_ids] = claimed.map(&:job_id)
           end
+        end
+      end
+
+      # Finishes them together, for a worker's finisher
+      def finish_all(claimed_executions)
+        database_adapter.finish_all(claimed_executions) do
+          transaction { claimed_executions.each(&:finish) }
         end
       end
 
@@ -78,11 +91,18 @@ module SolidQueue
       result = execute
 
       if result.success?
-        finalizing { finished }
+        # A limited job's slot is given to the next job at once
+        if finisher && !job.concurrency_limited? then finisher.finish(self)
+        else finish
+        end
       else
         finalizing { failed_with(result.error) }
         raise result.error
       end
+    end
+
+    def finish
+      finalizing { finished }
     end
 
     def release
@@ -99,7 +119,19 @@ module SolidQueue
     end
 
     def failed_with(error)
-      finalize { job.failed_with(error) }
+      finalized = finalize_claim { job.failed_with(error) }
+      unblock_next_job_if finalized
+    end
+
+    # Deletes the claim and runs the block in one transaction, unless the claim
+    # is already gone. Returns whether it was there.
+    def finalize_claim_by_deleting
+      transaction do
+        next false unless self.class.unscoped.where(id: id).delete_all == 1
+
+        yield
+        true
+      end
     end
 
     private
@@ -124,20 +156,28 @@ module SolidQueue
       end
 
       def finished
-        finalize { job.finished! }
+        finalized = self.class.database_adapter.finish(self) do
+          finalize_claim { job.finished! }
+        end
+
+        unblock_next_job_if finalized
       end
 
-      def finalize
-        finalized = unless_already_finalized do
+      # Runs the block and deletes the claim in one transaction holding its lock,
+      # unless the claim is already gone. Returns whether it was there.
+      def finalize_claim
+        unless_already_finalized do
           yield
           destroy!
           true
         end
+      end
 
-        # Unblock the next job outside the finalize transaction so a failure while
-        # releasing the concurrency lock or dispatching the next job can't roll back
-        # a job that already finished or failed. Only the actor that owned and
-        # finalized the claim gets here, so the lock is released exactly once.
+      # Unblock the next job outside the finalize transaction so a failure while
+      # releasing the concurrency lock or dispatching the next job can't roll back
+      # a job that already finished or failed. Only the actor that owned and
+      # finalized the claim gets here, so the lock is released exactly once.
+      def unblock_next_job_if(finalized)
         job.unblock_next_blocked_job if finalized
       end
 
